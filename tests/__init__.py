@@ -1,0 +1,1 @@
+"""Standalone OCR service tests."""
