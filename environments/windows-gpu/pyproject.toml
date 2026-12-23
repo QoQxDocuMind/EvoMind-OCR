@@ -1,0 +1,31 @@
+[project]
+name = "evomind-paddle-windows"
+version = "0.1.0"
+requires-python = "==3.13.*"
+dependencies = [
+    "paddleocr[doc-parser]==3.8.0",
+    "pillow>=12",
+    "pydantic>=2.12",
+    "starlette>=1.10.0",
+    "uvicorn>=0.54.0",
+]
+
+[dependency-groups]
+gpu = [
+    "nvidia-cublas-cu12==12.9.1.4",
+    "nvidia-cuda-runtime-cu12==12.9.79",
+    "nvidia-cudnn-cu12==9.9.0.52",
+    "paddlepaddle-gpu==3.2.2",
+]
+
+[tool.uv.sources]
+paddlepaddle-gpu = { index = "paddle-cu129" }
+
+[tool.uv]
+environments = ["sys_platform == 'win32' and (platform_machine == 'AMD64' or platform_machine == 'x86_64')"]
+default-groups = ["gpu"]
+
+[[tool.uv.index]]
+name = "paddle-cu129"
+url = "https://www.paddlepaddle.org.cn/packages/stable/cu129/"
+explicit = true
