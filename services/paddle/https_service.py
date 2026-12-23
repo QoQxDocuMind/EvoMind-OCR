@@ -9,6 +9,7 @@ import math
 import re
 import secrets
 import ssl
+import sys
 from collections import OrderedDict
 from dataclasses import dataclass
 from pathlib import Path
@@ -527,6 +528,7 @@ def build_server(
         app,
         host=host,
         port=port,
+        loop="asyncio:SelectorEventLoop" if sys.platform == "win32" else "auto",
         ssl_context_factory=lambda _config, _factory: tls,
         access_log=False,
         proxy_headers=False,

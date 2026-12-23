@@ -41,6 +41,12 @@ The launcher runs in the foreground on 127.0.0.1:9443. Stop with Ctrl+C.
 It does not start a Windows task or modify the firewall. Other environments
 can use the module entry point with their own provisioned root and GPU libraries.
 
+On Windows the HTTPS gateway uses the selector loop. The Python 3.13
+proactor can close the listening socket after an aborted accept (WinError 64)
+while the process stays alive. The selector keeps listening. Check authenticated
+`GET /status` over verified TLS rather than relying on task state alone.
+The GPU worker uses multiprocessing, not asyncio subprocesses.
+
 ```shell
 uv run --locked --project services/paddle --no-default-groups --group gpu python -m services.paddle.https_service --root /path/to/ocr
 ```

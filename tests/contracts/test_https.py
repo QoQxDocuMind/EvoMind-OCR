@@ -2,6 +2,9 @@
 
 import asyncio
 import hashlib
+import socket
+import ssl
+import sys
 from functools import partial
 from pathlib import Path
 
@@ -14,6 +17,61 @@ from tests.fixtures import recording_pipeline
 
 KITSURA_ORIGIN = "https://ocr.kitsuracloud.com:9443"
 _TOKEN = "fixture-test-https"
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows accept failure")
+def test_windows_listener_survives_winerror_64(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(ssl.SSLContext, "load_cert_chain", lambda *args: None)
+    (tmp_path / "auth").mkdir()
+    (tmp_path / "auth/api-key.sha256").write_text("0" * 64)
+    pipeline = ManagedPagePipeline(partial(recording_pipeline, tmp_path / "image.png"))
+    try:
+        server = build_server(tmp_path, pipeline, "127.0.0.1", 0)
+        factory = server.config.get_loop_factory()
+        assert factory is asyncio.SelectorEventLoop
+
+        class InterruptedListener(socket.socket):
+            interrupted = False
+
+            def accept(self) -> tuple[socket.socket, object]:
+                if not self.interrupted:
+                    self.interrupted = True
+                    raise OSError(0, "Network name no longer available", None, 64)
+                return super().accept()
+
+        async def exercise() -> None:
+            loop = asyncio.get_running_loop()
+            errors = []
+            loop.set_exception_handler(lambda _, context: errors.append(context))
+            with InterruptedListener() as listener:
+                listener.bind(("127.0.0.1", 0))
+                address = listener.getsockname()
+                accepted = asyncio.Event()
+
+                class Receiver(asyncio.Protocol):
+                    def connection_made(self, transport: asyncio.BaseTransport) -> None:
+                        transport.close()
+                        accepted.set()
+
+                async with await loop.create_server(Receiver, sock=listener):
+                    async with asyncio.timeout(3):
+                        for _ in range(2):
+                            accepted.clear()
+                            with socket.socket() as client:
+                                client.setblocking(False)
+                                await loop.sock_connect(client, address)
+                                await accepted.wait()
+                    assert listener.interrupted
+                    assert listener.fileno() >= 0
+                    assert len(errors) == 1
+                    assert errors[0]["exception"].winerror == 64
+
+        with asyncio.Runner(loop_factory=factory) as runner:
+            runner.run(exercise())
+    finally:
+        pipeline.close()
 
 
 def test_https_requires_server_key_before_bind(tmp_path: Path) -> None:
