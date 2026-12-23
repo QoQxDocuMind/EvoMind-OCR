@@ -1,0 +1,13 @@
+{
+  "models": [
+    {
+      "name": "paddle",
+      "revision": "PaddleOCR-VL-1.8",
+      "digest": "1bebc763e16b2a90695e2b2bac0896f42c7047e4d82f983b097e40b5586ba74f",
+      "preprocessing": "PaddleOCR-VL-1.8;layout=true;layout_model=PP-DocLayoutV4;layout_deform=false;merge_layout_blocks=false;orientation=false;unwarping=false;ocr_for_image_block=false;restructuring=false;generation=native-greedy-default;max_new_tokens=4096",
+      "runtime": "paddleocr==3.8.0;paddlex==3.8.0;paddlepaddle-gpu==3.2.2",
+      "quantization": "native",
+      "tokenizer_digest": ""
+    }
+  ]
+}
