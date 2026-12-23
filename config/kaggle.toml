@@ -1,0 +1,20 @@
+# One operator-authorized session. Credentials stay outside this directory.
+protocol = 1
+default_gpus = 1
+max_gpus = 2
+cpu_threads_per_gpu = 2
+model_load_seconds = 600
+session_seconds = 3600
+registration_seconds = 20
+heartbeat_seconds = 15
+stale_seconds = 45
+result_grace_seconds = 60
+receipt_seconds = 900
+
+# Protocol v1 transfer bounds. One outstanding page per verified GPU.
+max_transfers = 2
+max_source_pages = 200
+max_control_bytes = 16_384
+control_upload_seconds = 5
+max_result_bytes = 20_000_000
+max_pixels = 40_000_000

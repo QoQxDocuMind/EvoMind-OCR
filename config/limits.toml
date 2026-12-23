@@ -1,0 +1,6 @@
+# A page or transfer also inherits the remaining document budget.
+document_seconds = 600
+request_seconds = 600
+upload_seconds = 60
+max_image_bytes = 50_000_000
+page_retries = 1

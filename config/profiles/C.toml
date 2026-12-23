@@ -1,0 +1,4 @@
+id = "C"
+
+[overrides]
+merge_layout_blocks = true

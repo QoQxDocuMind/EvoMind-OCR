@@ -1,0 +1,27 @@
+# Shared full-page settings. Runtime versions and the checkpoint digest
+# remain separate in the existing model identity.
+pipeline_version = "v1.8"
+layout_detection_model_name = "PP-DocLayoutV4"
+vl_rec_model_name = "PaddleOCR-VL-1.8-0.9B"
+vl_rec_backend = "native"
+use_doc_orientation_classify = false
+use_doc_unwarping = false
+use_layout_detection = true
+use_layout_deform = false
+# Explicit worker override of PaddleX's true default.
+merge_layout_blocks = false
+layout_threshold = 0.30
+layout_nms = true
+layout_deform_conf_thresh = 0.90
+layout_deform_min_roll = 2.0
+layout_deform_min_shear = 2.0
+layout_deform_min_keystone = 2.0
+use_chart_recognition = false
+use_seal_recognition = false
+use_ocr_for_image_block = false
+format_block_content = false
+restructuring = false
+temperature = 0
+max_new_tokens = 4096
+min_pixels = 112_896
+max_pixels = 1_003_520

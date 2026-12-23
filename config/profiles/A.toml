@@ -1,0 +1,4 @@
+id = "A"
+
+[overrides]
+# Baseline inherits all of model.toml.

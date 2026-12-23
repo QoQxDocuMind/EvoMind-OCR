@@ -1,0 +1,9 @@
+# One on-demand child on the first visible GPU.
+device = "gpu:0"
+workers = 1
+cpu_threads = 4
+startup_seconds = 120
+idle_unload_seconds = 300
+# Waiting documents only. The active reservation has its own deadline.
+queue_capacity = 6
+queue_lease_seconds = 30

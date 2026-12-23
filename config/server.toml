@@ -1,0 +1,7 @@
+# Development listener only. The production bind is supplied by the host.
+host = "127.0.0.1"
+port = 9443
+limit_concurrency = 32
+keep_alive_seconds = 5
+auth_failure_limit = 10
+auth_window_seconds = 60
