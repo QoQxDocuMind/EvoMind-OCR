@@ -81,6 +81,7 @@ def test_gpu_profile(
     assert versions["nvidia-cudnn-cu12"] == cudnn
     if "kaggle" in groups:
         assert versions["httpx"] == "0.28.1"
+        assert versions["huggingface-hub"] == "2.4.0"
     for pin in FROZEN.runtime.split(";"):
         name, version = pin.split("==")
         assert versions[name] == version
