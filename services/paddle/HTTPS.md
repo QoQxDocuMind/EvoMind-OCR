@@ -278,26 +278,66 @@ covers building the private notebook and enabling its optional preflight.
 
 ### Operator controls
 
+On the home PC, double-click [Kaggle Keys.pyw](../../scripts/Kaggle%20Keys.pyw)
+with Python 3.11+ and Tk installed. The launcher targets `D:\Services\EvoMind-OCR`.
+Only a Windows operator with access to the host's security directory should use
+it. Opening the window only reads status. No network admin endpoint is exposed.
+
+1. After deploying worker-key support, select **Individual workers → Add & copy**
+   and enter a unique teammate name. Deliver the key privately once. The operator
+   attaches it as `EVOMIND_KAGGLE_WORKER_KEY` in their private notebook session.
+   Do not put it in a notebook cell or Core's environment. Clear the clipboard.
+2. The list refreshes every five seconds. GPU count and session expiry reflect
+   the latest local snapshot, not a permanent allocation. The host stops
+   accepting new documents in the last ten minutes. A session can handle
+   multiple documents. Restart the worker cell after the hour, not after each PDF.
+3. **Rotate & copy** replaces only the selected key for another 90 days.
+   **Revoke** removes it. Both actions interrupt that operator's active work.
+   Revocation takes effect on the next authorization check or lifecycle tick.
+   The registry cannot recover plaintext. Restrict the host folder to the
+   service and trusted operators. Do not reuse a key between teammates.
+
+**Migration:** deploy the updated gateway first, then import the matching
+notebook. For an older gateway or rollback, use the old notebook with
+**Legacy session → Generate & copy** and `EVOMIND_KAGGLE_SESSION`. Leave
+**Allow reconnects** unchecked on the original gateway. Legacy controls
+change only the legacy grant. Do not restore expired or revoked files.
+
 Use a private test root for local verification. The service reads these paths
 relative to its existing security directory.
 
 | File | Function |
 |---|---|
-| `auth/kaggle-session.json` | One operator grant with `token_sha256` (64 lowercase hex digits), `issued_at` and `expires_at` (integer Unix seconds UTC). Maximum lifetime is 3,600 seconds. |
-| `auth/kaggle-used.sha256` | Service-written marker for the last consumed verifier. Preserve this marker across restarts. |
+| `auth/kaggle-workers/<id>.json` | Per-person name, opaque ID, SHA-256 verifier and issue/expiry timestamps. No plaintext key. |
+| `kaggle-worker-status.json` | Operator-only snapshot with worker ID, last heartbeat, state, GPU count and session expiry. Never used for authorization. |
+| `auth/kaggle-session.json` | One grant with `token_sha256` (64 lowercase hex digits), `issued_at` and `expires_at` (integer Unix seconds UTC), and optional boolean `reusable` (default false). Maximum lifetime is 3,600 seconds. |
+| `auth/kaggle-used.sha256` | Service-written marker for the last consumed single-use verifier. Preserve this marker across restarts. |
 | `kaggle.waiting` | Optional operator confirmation of a queue. Expires after one hour by modification time and clears at registration. |
 | `kaggle.paused` | Blocks new Kaggle reservations and lets the current reservation finish or expire. Independent of Local's `paused` marker. |
 
-Use a fresh, high-entropy worker secret for every approved session. Supply it
-privately to the operator. Store only its SHA-256 verifier and dates on the
-host. Replace the grant atomically and never restore or reuse old grants.
-Removing the grant revokes access. A missing, invalid, expired or team-key
-grant fails closed. The service needs write access to the test auth directory
-to mark a credential consumed. A stale or disconnected session needs a new
-credential. The service rechecks access on requests and after receiving a
-control message. It also checks active grants from its one-second lifecycle loop.
+Each legacy issuance uses a new random secret. The host stores only a SHA-256
+verifier, dates and mode. Missing, invalid, expired or team-key grants fail closed.
+The service rechecks authorization on requests, after receiving control
+messages and in its one-second lifecycle loop. A single-use grant is consumed
+on registration, not preflight. A reusable grant survives disconnection and
+gateway restart, not rotation or expiry. Anyone holding it may claim the next
+free worker slot; do not share it with clients. Each reconnect needs a fresh
+session ID and model verification. Retired IDs are rejected for the current
+grant and gateway instance (up to 256 sessions). An interrupted attempt is
+not transferred. Resume missing pages from Core after the new worker is ready.
 
 ### Worker wire format
+
+An individual key authorizes only `GET` and `POST /kaggle/v1/worker/exchange`.
+GET checks the key, model and slot without minting anything. POST also
+returns a private `session_token` in a no-store response. Its deadline is
+the earlier of key expiry and the configured session cap (at most one hour).
+The gateway retains a verifier in memory only. Exchanging again supersedes
+that worker's unregistered token. No exchange reserves the GPU slot.
+The first valid registration wins; an active worker cannot be displaced.
+Use the temporary bearer for registration and all subsequent worker traffic.
+Logout, lost heartbeat, gateway restart, rotation or revocation invalidates
+the session; restart the worker cell with a valid individual key.
 
 Use the distinct worker bearer on `/kaggle/v1/worker/` only. A path ID is 32
 lowercase hex digits. PUT bodies are JSON with Content-Length, at most 16 KiB.
@@ -320,7 +360,7 @@ assume a trusted operator.
    then every 15 seconds. Replays do not extend the deadline. After 45 seconds
    of silence the generation is invalidated and the slot reports unknown.
 4. `DELETE /worker/sessions/{session_id}` requires the generation in the
-   X-OCR-Generation header. It retires the grant and drops any reservation.
+   X-OCR-Generation header. It retires the session and interrupts any reservation.
 
 ### Core wire format
 
