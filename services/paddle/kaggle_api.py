@@ -38,6 +38,7 @@ from services.paddle.worker import (
     ModelIdentity,
     RequestDeadline,
 )
+from services.paddle.worker_keys import WorkerKey
 
 PREFIX = "/kaggle/v1/"
 SESSION = re.compile(r"worker/sessions/([0-9a-f]{32})(/heartbeat)?")
@@ -77,7 +78,40 @@ class KaggleAPI:
 
     def _refresh(self, credential: bytes | None) -> None:
         if self.slot.refresh(self.team_verifier) != credential:
+            if credential and self.slot.verified_pending(credential):
+                return
             raise SlotError(409, "session_changed")
+
+    def exchange(
+        self, request: Request, worker: WorkerKey, model: ModelIdentity | None
+    ) -> Response:
+        """A check is read-only; only POST mints a session bearer."""
+        if request.method not in ("GET", "POST"):
+            return _error(405, "method_not_allowed")
+        if model is None:
+            return _error(503, "model_unavailable")
+        try:
+            if request.method == "POST":
+                token, expiry = self.slot.exchange(worker)
+                body = self._profile(model, expiry, True)
+                body["session_token"] = token
+            else:
+                body = self._profile(model, self.slot.key_expiry(worker), True)
+        except SlotError as exc:
+            return _error(exc.code, exc.reason)
+        return JSONResponse(body, headers={"Cache-Control": "no-store"})
+
+    def _profile(
+        self, model: ModelIdentity, expires: int, preview: bool
+    ) -> dict[str, object]:
+        return {
+            **({"preview_version": 1} if preview else {}),
+            "protocol": 1,
+            "gateway_instance": self.slot.instance,
+            "expires_at": expires,
+            "model": model.model_dump(),
+            "use_chart_recognition": False,
+        }
 
     async def handle(
         self,
@@ -96,6 +130,7 @@ class KaggleAPI:
         except (TimeoutError, ClientDisconnect):
             response = _error(408, "request_interrupted")
         response.headers["Cache-Control"] = "no-store"
+        self.slot.publish_status()
         return response
 
     async def _route(
@@ -121,20 +156,17 @@ class KaggleAPI:
                 {"models": [model.model_dump()]},
                 headers={"X-Model-Digest": model.digest},
             )
-        if path == "worker/preflight" and method == "GET" and slot.grant:
+        if path == "worker/preflight" and method == "GET" and credential:
+            lease = slot.verified_pending(credential)
+            grant = lease.grant if lease else slot.grant
+            if not grant:
+                raise SlotError(401, "worker_unauthorized")
             return JSONResponse(
-                {
-                    **(
-                        {"preview_version": 1}
-                        if request.headers.getlist("X-OCR-Preview-Version") == ["1"]
-                        else {}
-                    ),
-                    "protocol": 1,
-                    "gateway_instance": slot.instance,
-                    "expires_at": slot.grant.expires_at,
-                    "model": model.model_dump(),
-                    "use_chart_recognition": False,
-                }
+                self._profile(
+                    model,
+                    grant.expires_at,
+                    request.headers.getlist("X-OCR-Preview-Version") == ["1"],
+                )
             )
         session = SESSION.fullmatch(path)
         if session:
@@ -142,7 +174,13 @@ class KaggleAPI:
             if method == "PUT" and not session[2]:
                 report = await self._read(request, Registration, credential)
                 existing = slot.session
-                accepted = slot.register(sid, report, model)
+                lease = slot.verified_pending(credential) if credential else None
+                if not lease and (
+                    not slot.grant
+                    or bytes.fromhex(slot.grant.token_sha256) != credential
+                ):
+                    raise SlotError(409, "session_changed")
+                accepted = slot.register(sid, report, model, lease)
                 return JSONResponse(
                     {
                         "generation": accepted.generation,

@@ -46,12 +46,19 @@ class Rig:
         )
         self.client = TestClient(self.app, base_url="https://testserver")
 
-    def issue(self, token: str = "fixture-notebook", duration: int = 3600) -> None:
+    def issue(
+        self,
+        token: str = "fixture-notebook",
+        duration: int = 3600,
+        *,
+        reusable: bool = False,
+    ) -> None:
         self.grant.write_bytes(
             Grant(
                 token_sha256=hashlib.sha256(token.encode()).hexdigest(),
                 issued_at=int(self.now),
                 expires_at=int(self.now) + duration,
+                reusable=reusable,
             )
             .model_dump_json()
             .encode()

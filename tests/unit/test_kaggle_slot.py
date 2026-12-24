@@ -196,6 +196,78 @@ def test_expiry_rotation_pause_and_logout(rig: Rig) -> None:
     assert KaggleSlot(rig.root).refresh(TEAM_HASH) is None
 
 
+@pytest.mark.parametrize("lost", [False, True])
+def test_reusable_key_switches_devices_without_reviving_old_worker(
+    rig: Rig, lost: bool
+) -> None:
+    rig.issue(reusable=True)
+    client = rig.client
+    first = rig.register(1)
+    assert rig.pulse(first, free=1) == 200
+    assert client.put(JOB, headers=OWNER, json=rig.manifest()).status_code == 201
+    second = "c" * 32
+    endpoint = f"{WORKER}/sessions/{second}"
+    report = rig.report(2) | {"session_id": second}
+    assert client.put(endpoint, headers=NOTEBOOK, json=report).status_code == 409
+    old = NOTEBOOK | {"X-OCR-Generation": first}
+    rig.now += 44
+    assert rig.status() == "busy"
+    if lost:
+        rig.now += 1
+        assert rig.status() == "unknown"
+    else:
+        assert client.delete(SESSION, headers=old).status_code == 204
+        assert rig.status() == "offline"
+    assert client.get(JOB, headers=OWNER).json()["state"] == "interrupted"
+    assert client.get(PREFLIGHT, headers=NOTEBOOK).status_code == 200
+    assert client.put(SESSION, headers=NOTEBOOK, json=rig.report(1)).status_code == 409
+    reply = client.put(endpoint, headers=NOTEBOOK, json=report)
+    assert reply.status_code == 201
+    generation = reply.json()["generation"]
+    assert generation != first and reply.json()["gpu_count"] == 2
+    assert reply.json()["remaining_seconds"] == 3600 - (45 if lost else 44)
+    assert rig.status() == "unknown"
+    pulse = {
+        "generation": generation,
+        "sequence": 1,
+        "available_slots": 2,
+        "healthy": True,
+    }
+    assert (
+        client.put(endpoint + "/heartbeat", headers=NOTEBOOK, json=pulse).status_code
+        == 200
+    )
+    assert rig.pulse(first, 2, free=1) == 409
+    assert client.delete(SESSION, headers=old).status_code == 409
+    assert rig.status() == "ready"
+    assert client.put(JOB, headers=OWNER, json=rig.manifest()).status_code == 410
+    assert not rig.pipeline.loaded()
+
+
+def test_reusable_key_restart_expiry_and_rotation(rig: Rig) -> None:
+    rig.issue(reusable=True)
+    original = rig.register()
+    restarted = KaggleSlot(rig.root)
+    assert restarted.refresh(TEAM_HASH) is not None
+    assert restarted.instance != rig.slot.instance
+    assert rig.app.kaggle
+    rig.app.kaggle.slot = restarted
+    assert (
+        rig.client.put(SESSION, headers=NOTEBOOK, json=rig.report()).status_code == 409
+    )
+    rig.slot = restarted
+    assert rig.register() != original
+    assert rig.pulse(original) == 409
+    rig.issue("rotated", duration=650, reusable=True)
+    assert rig.client.get(PREFLIGHT, headers=NOTEBOOK).status_code == 401
+    assert rig.status() == "offline"
+    rotated = {"Authorization": "Bearer rotated"}
+    assert rig.client.get(PREFLIGHT, headers=rotated).status_code == 200
+    rig.now += 650
+    assert rig.client.get(PREFLIGHT, headers=rotated).status_code == 401
+    assert KaggleSlot(rig.root).refresh(TEAM_HASH) is None
+
+
 def test_revocation_during_registration(rig: Rig) -> None:
     rig.issue()
     request = httpx.Request("PUT", "https://testserver" + SESSION, json=rig.report())

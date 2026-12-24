@@ -17,6 +17,8 @@ build/
 .env.*
 !.env.example
 security/
+kaggle-workers/
+kaggle-worker-status.json
 secrets/
 *.key
 *.pfx

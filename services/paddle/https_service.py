@@ -25,7 +25,7 @@ from starlette.types import Receive, Scope, Send
 from services.paddle.capabilities import ProfileInfo, discover
 from services.paddle.config import PredictionSettings, load_config
 from services.paddle.http_body import read_body
-from services.paddle.kaggle_api import PREFIX, KaggleAPI
+from services.paddle.kaggle_api import PREFIX, SESSION, KaggleAPI
 from services.paddle.kaggle_payloads import Record, SlotError
 from services.paddle.kaggle_slot import KaggleSlot
 from services.paddle.worker import (
@@ -386,7 +386,30 @@ class PaddleHTTPS:
         if self.kaggle and path.startswith(PREFIX):
             route = path.removeprefix(PREFIX)
             worker = route.startswith("worker/")
-            credential = self.kaggle.slot.refresh(self.verifier)
+            slot = self.kaggle.slot
+            credential = slot.refresh(self.verifier)
+            if route == "worker/exchange":
+                key = slot.worker_key(request.headers.get("authorization", ""))
+                verifier = bytes.fromhex(key.verifier) if key else None
+                denied = self._authenticate(
+                    request,
+                    verifier if verifier != self.verifier else None,
+                    role="worker-key",
+                )
+                if denied is not None:
+                    return denied
+                assert key is not None
+                return self.kaggle.exchange(request, key, self.pipeline.identity)
+            if worker:
+                registration = SESSION.fullmatch(route)
+                if (route == "worker/preflight" and request.method == "GET") or (
+                    registration and not registration[2] and request.method == "PUT"
+                ):
+                    token = request.headers.get("authorization", "").partition(" ")[2]
+                    if token.startswith("evss_") and token.isascii():
+                        digest = hashlib.sha256(token.encode("ascii")).digest()
+                        if slot.verified_pending(digest):
+                            credential = digest
             denied = self._authenticate(
                 request,
                 credential if worker else self.verifier,
@@ -482,6 +505,7 @@ class PaddleHTTPS:
             except TimeoutError:
                 if self.kaggle and self.kaggle.slot.needs_refresh:
                     self.kaggle.slot.refresh(self.verifier)
+                    self.kaggle.slot.publish_status()
                 status = self._status()
                 if (
                     status.status == "paused"
@@ -511,6 +535,7 @@ def build_server(
     *,
     queue_capacity: int = 6,
     queue_lease_seconds: int = 30,
+    session_seconds: int = 3600,
 ) -> uvicorn.Server:
     """Require the host's private TLS material and verifier before binding."""
     tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
@@ -520,7 +545,7 @@ def build_server(
         pipeline,
         read_verifier(directory / "auth/api-key.sha256"),
         pause_file=directory / "paused",
-        kaggle_slot=KaggleSlot(directory),
+        kaggle_slot=KaggleSlot(directory, session_seconds),
         queue_capacity=queue_capacity,
         queue_lease_seconds=queue_lease_seconds,
     )
@@ -579,6 +604,7 @@ def main() -> None:
             args.port,
             queue_capacity=config.local.queue_capacity,
             queue_lease_seconds=config.local.queue_lease_seconds,
+            session_seconds=config.kaggle.session_seconds,
         ).run()
     finally:
         pipeline.close()
