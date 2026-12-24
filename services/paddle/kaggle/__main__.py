@@ -1,4 +1,4 @@
-"""Private operator entry point. Receive a short-lived secret on stdin only."""
+"""Private operator entry point. Receive the individual worker key on stdin."""
 
 import argparse
 import asyncio
@@ -9,9 +9,10 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from services.paddle.config import load_config
-from services.paddle.kaggle.coordinator import Coordinator, preflight
+from services.paddle.kaggle.coordinator import Coordinator, exchange, preflight
 from services.paddle.kaggle.gpu import Engine, ProcessEngine, discover
-from services.paddle.kaggle.transport import client
+from services.paddle.kaggle.transport import RejectedError, client
+from services.paddle.worker_keys import KEY_PATTERN
 
 LOG = logging.getLogger(__name__)
 
@@ -33,20 +34,20 @@ async def _main() -> None:
     if task and sys.platform == "linux":
         asyncio.get_running_loop().add_signal_handler(signal.SIGTERM, task.cancel)
     token = sys.stdin.readline(1025).strip()
-    if (
-        not token.isascii()
-        or not token.isprintable()
-        or " " in token
-        or not 32 <= len(token) <= 1024
-    ):
-        raise ValueError("Invalid session credential")
+    if not KEY_PATTERN.fullmatch(token):
+        raise ValueError("Invalid individual worker key")
     root = Path(__file__).resolve().parents[3]
-    async with client(root / "kitsura-ocr.crt", token) as session:
-        info = await preflight(session)
-        LOG.info("Verified worker access and gateway model profile")
+    certificate = root / "kitsura-ocr.crt"
+    async with client(certificate, token, exchange_only=True) as bootstrap:
         if args.mode == "preflight":
+            await preflight(bootstrap, worker_key=True)
+            LOG.info("Verified worker key and model profile. No session started.")
             return
         devices = discover(args.gpus)
+        info = await exchange(bootstrap)
+    del token, bootstrap
+    async with client(certificate, info.session_token) as session:
+        LOG.info("Temporary session authorized. Verifying GPU(s).")
         with TemporaryDirectory(prefix="evomind-pages-") as scratch:
             engines: list[Engine] = [
                 ProcessEngine(device, root / "cache", Path(scratch))
@@ -64,6 +65,13 @@ def main() -> None:
         asyncio.run(_main())
     except (KeyboardInterrupt, asyncio.CancelledError):
         LOG.info("Worker stopped")
+    except RejectedError as exc:
+        hint = {
+            401: "Check EVOMIND_KAGGLE_WORKER_KEY, expiry and revocation.",
+            409: "Check key lifetime and worker identity, or wait for the prior worker to stop.",
+        }.get(exc.code, "Check gateway status and worker configuration.")
+        LOG.error("Worker stopped (HTTP %d). %s", exc.code, hint)
+        raise SystemExit(1) from None
     except Exception as exc:
         LOG.error(
             "Worker stopped (%s). Check the grant, certificate, GPU and locked model profile.",

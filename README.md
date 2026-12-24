@@ -44,9 +44,15 @@ uv tree --locked --project environments/windows-gpu --python-platform x86_64-pc-
 uv tree --locked --project services/paddle --python-platform x86_64-unknown-linux-gnu --python-version 3.12 --no-default-groups --group gpu --group kaggle
 ```
 
-To build a notebook for inspection, follow the [Kaggle guide](services/paddle/kaggle/README.md). Generation reads local source, validated settings, the service lockfile and the public certificate. Both gateway switches start disabled.
+For Kaggle, [download the four-cell notebook](https://github.com/QoQxDocuMind/EvoMind-OCR/releases/download/kaggle-v1.0.0/EvoMind-Kaggle-v1.0.0.ipynb) and follow the [Kaggle guide](services/paddle/kaggle/README.md). It downloads and verifies the matching worker release automatically. Never paste a worker key into a cell.
 
 ## Host operation
+
+On the home PC, double-click [Kaggle Keys.pyw](scripts/Kaggle%20Keys.pyw).
+**Individual workers** issues 90-day keys for the updated gateway. The private
+notebook exchanges a key for a session lasting up to one hour. Keep using
+**Legacy session** with single-use keys on older gateways until rollout.
+See [operator controls](services/paddle/HTTPS.md#operator-controls).
 
 Read the [HTTPS and reservation guide](services/paddle/HTTPS.md) before starting a listener. The Windows scripts require an explicit `-Root` pointing to a separately provisioned host directory. Use a disposable root for development. Keep private TLS material, credentials, logs and caches outside Git. The certificate in `certs/` is public and is bundled under the worker's expected filename.
 

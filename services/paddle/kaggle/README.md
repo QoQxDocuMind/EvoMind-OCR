@@ -5,66 +5,64 @@ It never opens a listener. Each teammate's Core still owns the original PDF,
 rendering, durable results and resume decisions. The worker sees assigned page
 images and may run one page per GPU. Treat those images as sensitive.
 
-## Build and review
+## Run on Kaggle
 
-Run the following command from the repository root. Keep the generated
-notebook outside the repository.
+1. Download [EvoMind-Kaggle-v1.0.0.ipynb](https://github.com/QoQxDocuMind/EvoMind-OCR/releases/download/kaggle-v1.0.0/EvoMind-Kaggle-v1.0.0.ipynb)
+   and import it into a **private** Kaggle notebook. Enable Internet and select
+   a GPU. Check the provider's terms and your team's document policy first.
+2. Ask the host operator for your [individual key](../HTTPS.md#operator-controls).
+   In **Add-ons → Secrets**, save it as `EVOMIND_KAGGLE_WORKER_KEY` and enable
+   it for the notebook. Never paste keys into cells or use the team's Core API key.
+3. Click **Run All**. No dataset, tunnel, ZIP upload or GitHub login is needed.
+   Keep the final cell running. Wait for **Ready** in the host manager before
+   submitting an approved document with Kaggle selected.
+
+| Cell | What it does |
+| --- | --- |
+| 1 | Sets `GPU_COUNT = 1` by default and identifies the pinned release and gateway. |
+| 2 | Downloads the release ZIP over HTTPS and checks its SHA-256 before extraction or execution. |
+| 3 | Installs a verified uv bootstrap, Python 3.12 and locked GPU packages in an isolated directory. Verifies the two pinned model snapshots. |
+| 4 | Reads the Kaggle secret, exchanges it for a session and runs one worker. |
+
+For a connection check without loading models, set `START_WORKER = False`
+and `CHECK_GATEWAY = True` in cell 1 and run cells 1–3. This still installs
+the isolated environment. It checks the key, availability and profile without
+issuing a session or reserving a slot. For a normal run, restore the defaults
+and run cells 1, 3 and 4. Cell 2 creates a new temporary installation each time.
+
+Allow up to 600 seconds for checkpoint preparation and 600 seconds per GPU
+load. Each GPU must match the frozen identity. A single-page job uses one GPU.
+Only one worker can register at a time. Interrupt cell 4 after the current
+document finishes to stop. Wait up to 45 seconds after an abrupt disconnect.
+End the Kaggle session to release its temporary environment and model cache.
+
+With two visible GPUs, set `GPU_COUNT = 2` and rerun **cells 1 and 4** after
+stopping the old worker. To restart without changing GPU count, rerun cell 4
+alone. A personal key lasts 90 days unless rotated or revoked. Each launch
+receives a fresh session lasting at most one hour. No background renewal runs.
+
+## Publish a new worker
+
+From a clean release checkout, choose a **new** tag and an empty output folder
+outside the repository. For example:
 
 ```powershell
-uv run --locked --project environments/test python -m services.paddle.kaggle.notebook "$env:TEMP\EvoMind-Kaggle.ipynb"
+$tag = "kaggle-v1.0.0"
+$out = New-Item -ItemType Directory -Path (Join-Path $env:TEMP $tag)
+uv run --locked --project environments/test python -m services.paddle.kaggle.notebook "$out\EvoMind-Kaggle-v1.0.0.ipynb" --release $tag --run-all
 ```
 
-The generated notebook embeds a compressed allowlist of worker code, service
-contracts, validated settings, the Paddle project lock and the public certificate.
-Rebuild and reimport after a settings, code, lockfile or certificate change.
-Profile A is the baseline. This notebook also negotiates optional
-[document previews](../HTTPS.md#kaggle-previews). Once both ends support
-them, changing prediction arguments on a document needs no notebook rebuild.
-The generator serializes typed values and drops TOML comments. There are no model weights, private keys,
-sample documents or notebook outputs in the bundle. Review the source files
-before importing a notebook. The bundled checksum detects accidental corruption.
+Review both files and publish the notebook and `evomind-kaggle-worker.zip`
+together as assets of that GitHub release. Without `--run-all` the notebook
+installs packages only by default. The notebook pins the **exact ZIP bytes**.
+Never replace an asset in place. A checksum failure stops execution; reimport
+a matching notebook from a trusted release rather than disabling verification.
 
-## Private session
-
-1. Use a private notebook in an environment authorized for this workload.
-   Check the provider's terms and your team's document policy before enabling
-   shared processing. Select Linux x86-64, Internet access and one GPU initially.
-   Import the generated notebook. No dataset or tunnel is required.
-2. Keep both switches false on the first run. The setup cell verifies a pinned
-   uv bootstrap, installs Python 3.12 and the locked GPU and Kaggle groups
-   into a temporary project, and checks imports. The kernel environment stays
-   separate. Reuse the same setup for the current session. Running the setup cell
-   again allocates another installation.
-3. **Stop here until the matching gateway has been reviewed and enabled.**
-   The existing Step 6 service cannot accept these worker routes. An operator
-   must create an expiring grant as described in [the service guide](../HTTPS.md).
-   Use a fresh, random URL-safe worker token with at least 32 bytes of entropy.
-   Only the verifier and issue/expiry times go in the gateway grant. Never send
-   the team API key or a certificate private key to the notebook.
-4. Attach the matching secret under `EVOMIND_KAGGLE_SESSION` through
-   [Kaggle Secrets](https://raw.githubusercontent.com/Kaggle/docker-python/main/patches/kaggle_secrets.py).
-   Set `CHECK_GATEWAY = True` and run that cell only. This checks outbound
-   HTTPS to `https://ocr.kitsuracloud.com:9443/kaggle/v1/worker/preflight`,
-   worker authorization, grant lifetime and model identity. It cannot claim a
-   job. If it fails, check the issuer, expiry, certificate and network access.
-   Keep verification on and the hostname and port unchanged.
-5. For an approved session, set `START_WORKER = True` with `GPU_COUNT = 1`
-   and run the last cell. Startup repeats preflight and downloads checkpoints
-   through the existing Paddle loader into the temporary cache. Allow time
-   for these downloads. One device can spend up to 600 seconds loading.
-   The grant must fit within the configured session cap. Allow more than
-   600 seconds remaining after model loading for registration and one attempt.
-6. Every child selects one NVIDIA UUID before Paddle import, verifies CUDA
-   visibility and reports the actual checkpoint and runtime identity. The
-   first successful heartbeat permits admission. Two GPUs are opt-in only
-   after the one-device trial. Selecting two requires both devices to pass.
-   A single-page job uses one GPU.
-7. Keep the session cell running only for approved work. Interrupt it to stop.
-   The coordinator reaps children and attempts to unregister. If connectivity
-   disappears, the gateway fences the old generation after 45 seconds of
-   heartbeat silence. Revoke the grant on the PC when finished. A new session
-   requires a fresh grant. End the notebook session to release its temporary
-   environment and model cache.
+The ZIP contains allowlisted source, validated settings, the dependency lock
+and the public certificate. It excludes model weights, credentials and documents.
+Rebuild after changing code, settings, lockfile or certificate. Profile A is
+the baseline; [document previews](../HTTPS.md#kaggle-previews) can override
+supported settings without rebuilding.
 
 ## Execution and verification
 
@@ -76,7 +74,7 @@ before importing a notebook. The bundled checksum detects accidental corruption.
   Heartbeats are independent of inference. A stop instruction or deadline can
   kill the native process. The replacement must verify the model again before
   polling. Terminal assignment errors are handled by the gateway's one-retry rule.
-- A session credential goes to the coordinator via stdin. Child processes do
+- The individual worker key goes to the coordinator via stdin. GPU children do
   not need a credential. Do not print notebook secrets, OCR pages or raw errors.
 - The production launcher accepts no alternate destination. Run the offline
   tests using the [repository test command](../../../README.md#check-the-extraction).

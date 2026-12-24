@@ -30,6 +30,14 @@ class Preflight(Record):
     preview_version: int = Field(default=0, ge=0, le=1)
 
 
+class Exchanged(Preflight):
+    """The session bearer travels only in the private exchange response."""
+
+    session_token: str = Field(
+        pattern=r"^evss_[A-Za-z0-9_-]{43}$", repr=False, exclude=True
+    )
+
+
 class Registered(Record):
     """Lease parameters confirmed by the gateway."""
 
@@ -67,7 +75,9 @@ class RejectedError(RuntimeError):
         self.code = code
 
 
-def client(certificate: Path, token: str) -> httpx.AsyncClient:
+def client(
+    certificate: Path, token: str, *, exchange_only: bool = False
+) -> httpx.AsyncClient:
     """Trust only the bundled certificate and never forward the bearer."""
 
     async def authorize(request: httpx.Request) -> None:
@@ -77,6 +87,7 @@ def client(certificate: Path, token: str) -> httpx.AsyncClient:
             or url.host != "ocr.kitsuracloud.com"
             or url.port != 9443
             or not url.path.startswith(PREFIX)
+            or (url.path == PREFIX + "exchange") != exchange_only
             or url.userinfo
             or url.query
         ):

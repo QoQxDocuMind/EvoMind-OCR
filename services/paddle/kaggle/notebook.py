@@ -1,9 +1,9 @@
-"""Generate a self-contained, output-free operator notebook from reviewed files."""
+"""Generate a four-cell operator notebook and its pinned GitHub release asset."""
 
 import argparse
-import base64
 import hashlib
 import json
+import re
 from io import BytesIO
 from pathlib import Path
 from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
@@ -11,10 +11,16 @@ from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 from services.paddle.config import Configuration, load_config
 
 ROOT = Path(__file__).resolve().parents[3]
+RELEASE = "kaggle-v1.0.0"
+RELEASES = "https://github.com/QoQxDocuMind/EvoMind-OCR/releases/download"
+ASSET = "evomind-kaggle-worker.zip"
 SOURCES = (
+    "services/__init__.py",
+    "services/paddle/kaggle/bootstrap.py",
     "services/paddle/__init__.py",
     "services/paddle/config.py",
     "services/paddle/worker.py",
+    "services/paddle/worker_keys.py",
     "services/paddle/kaggle_pages.py",
     "services/paddle/kaggle_payloads.py",
     "services/paddle/kaggle_slot.py",
@@ -22,80 +28,26 @@ SOURCES = (
     "services/paddle/uv.lock",
     "services/paddle/kaggle/__init__.py",
     "services/paddle/kaggle/__main__.py",
+    "services/paddle/kaggle/checkpoints.py",
     "services/paddle/kaggle/coordinator.py",
     "services/paddle/kaggle/gpu.py",
     "services/paddle/kaggle/transport.py",
 )
 
-SETUP = """import base64, hashlib, io, os, platform, subprocess, tempfile, urllib.request, zipfile
+DOWNLOAD = """import hashlib, io, runpy, tempfile, urllib.request, zipfile
 from pathlib import Path
 
-if platform.system() != "Linux" or platform.machine() != "x86_64":
-    raise RuntimeError("This environment requires Linux x86-64.")
+worker = None
+prepared = False
+with urllib.request.urlopen(RELEASE_URL, timeout=90) as response:
+    payload = response.read(8 * 1024 * 1024)
+if hashlib.sha256(payload).hexdigest() != WORKER_SHA256:
+    raise RuntimeError("Worker checksum mismatch. Reimport the official notebook.")
 root = Path(tempfile.mkdtemp(prefix="evomind-ocr-"))
-payload = base64.b64decode(ARCHIVE, validate=True)
-if hashlib.sha256(payload).hexdigest() != BUNDLE_SHA256:
-    raise RuntimeError("Notebook bundle damaged. Re-import the original file.")
-with zipfile.ZipFile(io.BytesIO(payload)) as bundle:
-    bundle.extractall(root)
-
-# Bootstrap a verified standalone uv without changing the notebook kernel.
-url = "https://files.pythonhosted.org/packages/15/19/b35928e55307beb69b60b88446df3cb8d7ff3ba0993fc2214a43266c17d1/uv-0.9.27-py3-none-manylinux_2_17_x86_64.manylinux2014_x86_64.whl"
-with urllib.request.urlopen(url, timeout=90) as response:
-    wheel = response.read()
-if hashlib.sha256(wheel).hexdigest() != "79939f7e92d707fb84933509df747d1b88b00d94ebe41f3a1e30916cc33c7307":
-    raise RuntimeError("uv checksum mismatch")
-uv = root / "uv"
-with zipfile.ZipFile(io.BytesIO(wheel)) as archive:
-    uv.write_bytes(archive.read("uv-0.9.27.data/scripts/uv"))
-uv.chmod(0o700)
-del wheel, payload
-env = {key: os.environ[key] for key in (
-    "HOME", "PATH", "LANG", "LD_LIBRARY_PATH", "CUDA_VISIBLE_DEVICES",
-    "NVIDIA_VISIBLE_DEVICES", "CUDA_HOME", "CUDA_PATH", "TMPDIR"
-) if key in os.environ}
-env.update(PYTHONNOUSERSITE="1", PYTHONUTF8="1", UV_CACHE_DIR=str(root / "uv-cache"),
-           UV_PYTHON_INSTALL_DIR=str(root / "python"), UV_HTTP_TIMEOUT="180")
-project = root / "services" / "paddle"
-subprocess.run([str(uv), "sync", "--locked", "--project", str(project),
-                "--python", "3.12", "--no-default-groups", "--group", "gpu",
-                "--group", "kaggle"], cwd=root, env=env, check=True)
-python = project / ".venv" / "bin" / "python"
-subprocess.run([str(python), "-c",
-                "from services.paddle.kaggle import coordinator; import PIL, httpx; "
-                "from services.paddle.config import load_config; load_config().resolve()"],
-               cwd=root, env=env, check=True)
-print("Environment ready. No gateway connection has been made.")
-"""
-
-RUNNER = """def run_worker(mode, gpu_count=None):
-    from kaggle_secrets import UserSecretsClient
-    if mode not in ("preflight", "run") or gpu_count not in (None, 1, 2):
-        raise ValueError("Choose preflight or run and one or two devices")
-    try:
-        credential = UserSecretsClient().get_secret("EVOMIND_KAGGLE_SESSION")
-    except Exception:
-        raise RuntimeError("Attach the dedicated EVOMIND_KAGGLE_SESSION secret.") from None
-    command = [str(python), "-m", "services.paddle.kaggle", mode]
-    if gpu_count is not None:
-        command.extend(["--gpus", str(gpu_count)])
-    with subprocess.Popen(command, cwd=root, env=env, stdin=subprocess.PIPE,
-                          start_new_session=True) as process:
-        try:
-            process.communicate(input=credential.encode("ascii"))
-        except KeyboardInterrupt:
-            process.terminate()
-            try:
-                process.wait(timeout=15)
-            except subprocess.TimeoutExpired:
-                import signal
-                os.killpg(process.pid, signal.SIGKILL)
-                process.wait()
-            raise
-        finally:
-            del credential
-        if process.returncode:
-            raise RuntimeError("Worker stopped. Check the sanitized message above.")
+with zipfile.ZipFile(io.BytesIO(payload)) as archive:
+    archive.extractall(root)
+worker = runpy.run_path(str(root / "services/paddle/kaggle/bootstrap.py"))
+print("Verified worker downloaded.")
 """
 
 
@@ -146,57 +98,49 @@ def bundle(config: Configuration | None = None) -> bytes:
     return buffer.getvalue()
 
 
-def build(output: Path) -> None:
-    """Build a private notebook with explicit opt-in for all gateway calls."""
+def build(output: Path, *, run_all: bool = False, release: str = RELEASE) -> None:
+    """Write the release asset beside its notebook; only the notebook is imported."""
+    if not re.fullmatch(r"kaggle-v[0-9]+\.[0-9]+\.[0-9]+", release):
+        raise ValueError("Use a versioned release tag such as kaggle-v1.0.0")
+    if output.suffix != ".ipynb":
+        raise ValueError("Choose an .ipynb output path")
     config = load_config(ROOT / "config")
     data = bundle(config)
-    cells: list[dict[str, object]] = []
-
-    def add(text: str, code: bool = False) -> None:
-        cell: dict[str, object] = dict(
-            id=f"evomind-{len(cells)}",
-            cell_type="code" if code else "markdown",
-            source=text.splitlines(keepends=True),
+    output.with_name(ASSET).write_bytes(data)
+    settings = f"""GPU_COUNT = {config.kaggle.default_gpus}
+START_WORKER = {run_all}
+CHECK_GATEWAY = False
+RELEASE_URL = "{RELEASES}/{release}/{ASSET}"
+WORKER_SHA256 = "{hashlib.sha256(data).hexdigest()}"
+print("EvoMind OCR · https://ocr.kitsuracloud.com:9443 ·", GPU_COUNT, "GPU(s)")
+print("Attach EVOMIND_KAGGLE_WORKER_KEY in Kaggle Secrets. Never paste the key here.")
+"""
+    setup = f"""prepared = False
+print("Installing the isolated environment and preparing OCR models...")
+worker["install"]()
+if CHECK_GATEWAY:
+    worker["run_worker"]("preflight", GPU_COUNT)
+if START_WORKER:
+    worker["prepare_checkpoints"]({config.kaggle.model_load_seconds})
+    prepared = True
+"""
+    start = """if START_WORKER:
+    if not prepared:
+        raise RuntimeError("Run the setup cell successfully before starting.")
+    print("Starting worker. Keep this cell running. Interrupt to stop.")
+    worker["run_worker"]("run", GPU_COUNT)
+"""
+    cells: list[dict[str, object]] = [
+        dict(
+            id=f"evomind-{index}",
+            cell_type="code",
+            source=source.splitlines(keepends=True),
             metadata={},
+            outputs=[],
+            execution_count=None,
         )
-        if code:
-            cell.update(outputs=[], execution_count=None)
-        cells.append(cell)
-
-    add("""# EvoMind · Private PaddleOCR worker
-Use a private, authorized Linux GPU notebook with Internet access. Check GPU_COUNT before starting.
-Use only approved documents. No PDF dataset, tunnel, public listener or team API key is needed.
-Running all cells with the defaults only prepares the temporary environment.
-The next cell contains worker source, validated settings, dependency lock and public certificate.
-""")
-    add(
-        f'BUNDLE_SHA256 = "{hashlib.sha256(data).hexdigest()}"\nARCHIVE = "{base64.b64encode(data).decode()}"',
-        True,
-    )
-    add(
-        "## 1. Install the isolated Python 3.12 GPU environment\nThis downloads the locked dependencies. Model weights are fetched on first worker startup."
-    )
-    cells[1]["metadata"] = {"jupyter": {"source_hidden": True}, "collapsed": True}
-    add(SETUP, True)
-    add(
-        f"Profile A by default. Bounded document previews require gateway support. Baseline SHA-256 `{config.resolve().settings.fingerprint}`. "
-        f"Default GPU count {config.kaggle.default_gpus}, maximum {config.kaggle.max_gpus}."
-    )
-    add(RUNNER, True)
-    add("""## 2. Optional gateway preflight
-Wait until the gateway supports Kaggle and the operator has issued a fresh grant.
-Attach the session credential through Kaggle Secrets as `EVOMIND_KAGGLE_SESSION`.
-Enable the next cell to check TLS, worker authorization and the frozen model profile without registering or loading models.""")
-    add('CHECK_GATEWAY = False\nif CHECK_GATEWAY:\n    run_worker("preflight")', True)
-    add("""## 3. Optional worker session
-Set START_WORKER only for an approved session. The worker checks the gateway again,
-loads the model on each GPU and verifies its identity before registration.
-Select two only after the one-GPU trial. Keep this cell running for the session.
-Interrupt it to stop. Re-registration requires a new operator grant.""")
-    add(
-        f'START_WORKER = False\nGPU_COUNT = {config.kaggle.default_gpus}\nif START_WORKER:\n    run_worker("run", GPU_COUNT)',
-        True,
-    )
+        for index, source in enumerate((settings, DOWNLOAD, setup, start), start=1)
+    ]
     output.write_text(
         json.dumps(
             dict(
@@ -204,9 +148,13 @@ Interrupt it to stop. Re-registration requires a new operator grant.""")
                 nbformat_minor=5,
                 cells=cells,
                 metadata=dict(
+                    evomind=dict(
+                        release=release,
+                        profile=config.resolve().settings.fingerprint,
+                    ),
                     kernelspec=dict(
                         display_name="Python 3", language="python", name="python3"
-                    )
+                    ),
                 ),
             ),
             ensure_ascii=False,
@@ -214,10 +162,16 @@ Interrupt it to stop. Re-registration requires a new operator grant.""")
         )
         + "\n",
         encoding="utf-8",
+        newline="\n",
     )
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("output", type=Path)
-    build(parser.parse_args().output)
+    parser.add_argument(
+        "--run-all", action="store_true", help="Enable worker startup on Run All."
+    )
+    parser.add_argument("--release", default=RELEASE)
+    args = parser.parse_args()
+    build(args.output, run_all=args.run_all, release=args.release)

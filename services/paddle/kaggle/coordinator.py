@@ -14,6 +14,7 @@ from services.paddle.kaggle.gpu import Engine
 from services.paddle.kaggle.transport import (
     FROZEN,
     Assignment,
+    Exchanged,
     Instructions,
     Preflight,
     Registered,
@@ -38,16 +39,27 @@ from services.paddle.kaggle_slot import (
 LOG = logging.getLogger(__name__)
 
 
-async def preflight(c: httpx.AsyncClient) -> Preflight:
+async def preflight(c: httpx.AsyncClient, *, worker_key: bool = False) -> Preflight:
     """Reject incompatible gateways before any checkpoint loading."""
     raw = await request(
         c,
         "GET",
-        "preflight",
+        "exchange" if worker_key else "preflight",
         deadline=monotonic() + 18,
         headers={"X-OCR-Preview-Version": "1"},
     )
-    info = Preflight.model_validate_json(raw)
+    return _verified(Preflight.model_validate_json(raw))
+
+
+async def exchange(c: httpx.AsyncClient) -> Exchanged:
+    """Trade an individual key for one session before starting native inference."""
+    raw = await request(c, "POST", "exchange", deadline=monotonic() + 18)
+    result = Exchanged.model_validate_json(raw)
+    _verified(result)
+    return result
+
+
+def _verified(info: Preflight) -> Preflight:
     if info.model.model_dump() != FROZEN.model_dump() or info.use_chart_recognition:
         raise ValueError("Gateway profile differs from the frozen model")
     if info.expires_at - time() <= DOCUMENT_SECONDS:

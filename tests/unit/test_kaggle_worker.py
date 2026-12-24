@@ -1,7 +1,6 @@
 """Offline notebook acceptance using the real ASGI gateway and simulated GPUs."""
 
 import asyncio
-import base64
 import hashlib
 import json
 import subprocess
@@ -189,6 +188,46 @@ def test_preview_retry_and_next_default_job(tmp_path: Path) -> None:
                 ).status_code == 200
             assert engine.seen == [configured, configured, None]
             assert engine.starts == 1
+
+    asyncio.run(work())
+
+
+def test_restart_one_to_two_gpus_with_same_key(tmp_path: Path) -> None:
+    async def work() -> None:
+        async with _gateway(tmp_path) as (rig, client):
+            rig.issue(reusable=True)
+            first = Coordinator(client, [FakeGPU(0)])
+            initial = await preflight(client)
+            worker = asyncio.create_task(first.run(initial))
+            await _wait(lambda: rig.slot.status().accepting_jobs)
+            worker.cancel()
+            with suppress(asyncio.CancelledError):
+                await worker
+            assert rig.slot.status().status == "offline"
+            second = Coordinator(client, [FakeGPU(0), FakeGPU(1)])
+            again = await preflight(client)
+            assert again.expires_at == initial.expires_at
+            worker = asyncio.create_task(second.run(again))
+            try:
+                await _wait(lambda: rig.slot.status().accepting_jobs)
+                assert first.sid != second.sid and first.generation != second.generation
+                assert rig.slot.status().gpu_count == 2
+                await _submit(client, rig, 2)
+                async with asyncio.timeout(5):
+                    while True:
+                        snapshot = (await client.get(JOB, headers=OWNER)).json()
+                        if len(snapshot["available_result_indices"]) == 2:
+                            break
+                        await asyncio.sleep(0.01)
+                stale = NOTEBOOK | first.headers
+                claim = "/kaggle/v1/worker/claims/" + "a" * 32
+                late = await client.put(claim, headers=stale, json={"slot": 0})
+                assert late.status_code == 409
+                assert not rig.pipeline.loaded()
+            finally:
+                worker.cancel()
+                with suppress(asyncio.CancelledError):
+                    await worker
 
     asyncio.run(work())
 
@@ -481,17 +520,27 @@ class PaddleOCRVL:
 def test_notebook_offline_defaults_and_contents(tmp_path: Path) -> None:
     dest = tmp_path / "worker.ipynb"
     notebook.build(dest)
+    original = dest.read_bytes()
+    notebook.build(dest)
+    assert dest.read_bytes() == original
     nb = json.loads(dest.read_bytes())
+    for cell in nb["cells"]:
+        if cell["cell_type"] == "code":
+            assert cell["outputs"] == [] and cell["execution_count"] is None
     code = [
         "".join(cell["source"]) for cell in nb["cells"] if cell["cell_type"] == "code"
     ]
     for src in code:
         compile(src, "cell", "exec")
-    assert "CHECK_GATEWAY = False" in code[-2] and "START_WORKER = False" in code[-1]
-    bundle = base64.b64decode(code[0].splitlines()[1].split('"')[1])
+    assert len(code) == len(nb["cells"]) == 4
+    assert len(original) < 8192 and b"ARCHIVE =" not in original
+    assert "CHECK_GATEWAY = False" in code[0] and "START_WORKER = False" in code[0]
+    assert f"{notebook.RELEASES}/{notebook.RELEASE}/{notebook.ASSET}" in code[0]
+    bundle = (tmp_path / notebook.ASSET).read_bytes()
     assert hashlib.sha256(bundle).hexdigest() in code[0]
     with ZipFile(BytesIO(bundle)) as archive:
         config = load_config()
+        assert "services/paddle/kaggle/checkpoints.py" in archive.namelist()
         assert set(archive.namelist()) == set(notebook.SOURCES) | {
             "kitsura-ocr.crt"
         } | set(notebook._settings(config))
@@ -501,3 +550,40 @@ def test_notebook_offline_defaults_and_contents(tmp_path: Path) -> None:
         assert not any(
             b"PRIVATE KEY-----" in archive.read(name) for name in archive.namelist()
         )
+
+
+def test_notebook_rejects_modified_release(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    dest = tmp_path / "worker.ipynb"
+    with pytest.raises(ValueError):
+        notebook.build(dest, release="main")
+    notebook.build(dest, run_all=True)
+    code = ["".join(cell["source"]) for cell in json.loads(dest.read_bytes())["cells"]]
+    scope: dict[str, object] = {"worker": object(), "prepared": True}
+    exec(code[0], scope)
+    monkeypatch.setattr(
+        "urllib.request.urlopen", lambda *args, **kwargs: BytesIO(b"bad")
+    )
+    with pytest.raises(RuntimeError, match="checksum mismatch"):
+        exec(code[1], scope)
+    assert scope["worker"] is None and not scope["prepared"]
+
+
+def test_notebook_verifies_before_reading_secret(tmp_path: Path) -> None:
+    dest = tmp_path / "worker.ipynb"
+    notebook.build(dest, run_all=True)
+    code = ["".join(cell["source"]) for cell in json.loads(dest.read_bytes())["cells"]]
+
+    def reject(timeout: int) -> None:
+        assert timeout == load_config().kaggle.model_load_seconds
+        raise RuntimeError("checkpoint verification failed")
+
+    scope: dict[str, object] = {
+        "worker": {"install": lambda: None, "prepare_checkpoints": reject}
+    }
+    exec(code[0], scope)
+    with pytest.raises(RuntimeError, match="checkpoint verification failed"):
+        exec(code[2], scope)
+    with pytest.raises(RuntimeError, match="setup cell"):
+        exec(code[3], scope)
