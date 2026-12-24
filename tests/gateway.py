@@ -1,6 +1,7 @@
 """In-process Kaggle gateway shared by protocol and worker tests."""
 
 import hashlib
+import json
 from functools import partial
 from pathlib import Path
 
@@ -8,6 +9,7 @@ from starlette.testclient import TestClient
 
 from services.paddle.https_service import PaddleHTTPS
 from services.paddle.kaggle.transport import FROZEN
+from services.paddle.kaggle_api import KaggleAPI
 from services.paddle.kaggle_slot import Grant, KaggleSlot
 from services.paddle.worker import ManagedPagePipeline
 from tests.fixtures import recording_pipeline
@@ -45,6 +47,15 @@ class Rig:
             self.pipeline, TEAM_HASH, pause_file=root / "paused", kaggle_slot=self.slot
         )
         self.client = TestClient(self.app, base_url="https://testserver")
+
+    def worker_status(self) -> dict[str, dict[str, object]]:
+        """Read the host snapshot directly, without a desktop installation."""
+        data = json.loads((self.root / "kaggle-worker-status.json").read_bytes())
+        return {row["worker_id"]: row for row in data["workers"]}
+
+    def restart(self) -> None:
+        self.slot = KaggleSlot(self.root)
+        self.app.kaggle = KaggleAPI(self.slot, TEAM_HASH)
 
     def issue(
         self,

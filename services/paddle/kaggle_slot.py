@@ -14,7 +14,7 @@ from services.paddle.config import PredictionSettings
 from services.paddle.kaggle_pages import PageBatch, Phase
 from services.paddle.kaggle_payloads import Digest, Identifier, Record, SlotError
 from services.paddle.worker import FROZEN, ModelIdentity
-from services.paddle.worker_keys import WorkerKey, read_key, worker_for, write_json
+from services.paddle.worker_keys import WorkerKey, read_key, worker_for
 
 HEARTBEAT_SECONDS = 15
 STALE_SECONDS = 45
@@ -162,6 +162,11 @@ class Session:
     used: set[str] = field(default_factory=set)
     needs_health_check: bool = False
 
+    @property
+    def heartbeat_timestamp(self) -> int:
+        """Translate monotonic liveness to Unix seconds for the operator window."""
+        return int(time() - (monotonic() - self.last_seen))
+
 
 @dataclass(frozen=True)
 class Reservation:
@@ -191,7 +196,8 @@ class KaggleSlot:
         self.session_seconds = min(SESSION_SECONDS, session_seconds)
         self._pending: dict[bytes, WorkerLease] = {}
         self._active: WorkerLease | None = None
-        self._published: tuple[str, str, int, float] | None = None
+        self.legacy = True
+        self.transfers = 0
         self.instance = secrets.token_hex(16)
         self.grant: Grant | None = None
         self.expires = 0.0
@@ -214,8 +220,6 @@ class KaggleSlot:
         return worker_for(self.directory, authorization, time())
 
     def key_expiry(self, worker: WorkerKey) -> int:
-        if self.session:
-            raise SlotError(409, "session_in_use")
         wall = time()
         end = min(int(wall) + self.session_seconds, worker.expires_at)
         if end - wall <= DOCUMENT_SECONDS:
@@ -244,39 +248,15 @@ class KaggleSlot:
             and read_key(self.directory, lease.worker.worker_id) == lease.worker
         )
 
-    def publish_status(self) -> None:
-        """Only local operators see which worker owns the shared slot."""
-        path = self.directory / "kaggle-worker-status.json"
-        try:
-            if not self.session or not self._active:
-                if self._published:
-                    path.unlink(missing_ok=True)
-                    self._published = None
-                return
-            status = self.status()
-            worker_id = self._active.worker.worker_id
-            snapshot = (
-                worker_id,
-                status.status,
-                status.gpu_count,
-                self.session.last_seen,
-            )
-            if snapshot != self._published:
-                write_json(
-                    path,
-                    {
-                        "worker_id": worker_id,
-                        "status": status.status,
-                        "gpu_count": status.gpu_count,
-                        "expires_at": self._active.grant.expires_at,
-                        "heartbeat": int(
-                            time() - (monotonic() - self.session.last_seen)
-                        ),
-                    },
-                )
-                self._published = snapshot
-        except OSError:
-            return
+    @property
+    def worker_id(self) -> str | None:
+        return self._active.worker.worker_id if self._active else None
+
+    def tracks(self, job: str) -> bool:
+        return (
+            bool(self.reservation and self.reservation.job == job)
+            or job in self._retired
+        )
 
     def _close(self, *, stale: bool = False) -> None:
         if self.session:
@@ -289,7 +269,6 @@ class KaggleSlot:
             self._active = None
             self.grant = None
             self._retired_sessions.clear()
-            self.publish_status()
 
     def _release(self, state: Phase) -> None:
         active = self.reservation
@@ -341,6 +320,8 @@ class KaggleSlot:
                 return None
             self.expires = min(self.expires, now + (lease.grant.expires_at - wall))
             return bytes.fromhex(lease.grant.token_sha256)
+        if not self.legacy:
+            return None
         path = self.directory / "auth/kaggle-session.json"
         grant: Grant | None
         try:
@@ -373,6 +354,9 @@ class KaggleSlot:
         if self.session and now - self.session.last_seen >= STALE_SECONDS:
             self._close(stale=True)
         return None if self._spent else bytes.fromhex(grant.token_sha256)
+
+    def consume(self, lease: WorkerLease) -> None:
+        self._pending.pop(bytes.fromhex(lease.grant.token_sha256))
 
     def verified_pending(self, digest: bytes) -> WorkerLease | None:
         """Recheck the parent key before each use, including after body reads."""
@@ -459,7 +443,6 @@ class KaggleSlot:
             self._close()
             raise SlotError(503, "session_storage_unavailable") from exc
         if lease:
-            self._pending.pop(bytes.fromhex(grant.token_sha256))
             self._active = lease
             self.grant = grant
             self._spent = False

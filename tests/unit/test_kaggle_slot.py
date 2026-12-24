@@ -247,15 +247,11 @@ def test_reusable_key_switches_devices_without_reviving_old_worker(
 def test_reusable_key_restart_expiry_and_rotation(rig: Rig) -> None:
     rig.issue(reusable=True)
     original = rig.register()
-    restarted = KaggleSlot(rig.root)
-    assert restarted.refresh(TEAM_HASH) is not None
-    assert restarted.instance != rig.slot.instance
-    assert rig.app.kaggle
-    rig.app.kaggle.slot = restarted
-    assert (
-        rig.client.put(SESSION, headers=NOTEBOOK, json=rig.report()).status_code == 409
-    )
-    rig.slot = restarted
+    previous = rig.report()
+    rig.restart()
+    assert rig.slot.refresh(TEAM_HASH) is not None
+    assert rig.slot.instance != previous["gateway_instance"]
+    assert rig.client.put(SESSION, headers=NOTEBOOK, json=previous).status_code == 409
     assert rig.register() != original
     assert rig.pulse(original) == 409
     rig.issue("rotated", duration=650, reusable=True)

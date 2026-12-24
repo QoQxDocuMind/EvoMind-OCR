@@ -1,7 +1,6 @@
 """Offline operator, bootstrap, registration and revocation contracts."""
 
 import asyncio
-import json
 import sys
 import time
 from collections.abc import AsyncIterator
@@ -16,7 +15,6 @@ import pytest
 from services.paddle import worker_keys
 from services.paddle.kaggle import bootstrap, transport
 from services.paddle.kaggle.coordinator import Coordinator, exchange, preflight
-from services.paddle.kaggle_slot import KaggleSlot
 from services.paddle.worker_keys import KEY_SECONDS, issue_key, list_keys, revoke_key
 from tests.gateway import (
     JOB,
@@ -98,7 +96,7 @@ def test_individual_registry_and_role_boundaries(host: Rig) -> None:
     assert owner.name not in client.get(STATUS, headers=TEAM).text
 
 
-def test_two_operators_one_slot_and_isolated_revocation(host: Rig) -> None:
+def test_unique_sessions_and_isolated_revocation(host: Rig) -> None:
     client = host.client
     alice, key = issue_key(host.root, "Alice")
     bob, other = issue_key(host.root, "Bob")
@@ -108,7 +106,8 @@ def test_two_operators_one_slot_and_isolated_revocation(host: Rig) -> None:
     assert reg.status_code == 201
     generation = reg.json()["generation"]
     assert client.put(SESSION, headers=pending, json=host.report()).status_code == 409
-    assert client.post(EXCHANGE, headers=bearer(other)).status_code == 409
+    assert client.post(EXCHANGE, headers=bearer(key)).status_code == 409
+    assert client.get(EXCHANGE, headers=bearer(other)).status_code == 200
     assert (
         client.delete(
             SESSION, headers=pending | {"X-OCR-Generation": generation}
@@ -118,13 +117,12 @@ def test_two_operators_one_slot_and_isolated_revocation(host: Rig) -> None:
     pulse = dict(generation=generation, sequence=1, available_slots=2, healthy=True)
     assert client.put(PULSE, headers=active, json=pulse).status_code == 200
     assert host.status() == "ready"
-    snapshot = host.root / "kaggle-worker-status.json"
-    worker = json.loads(snapshot.read_bytes())
-    assert worker["worker_id"] == alice.worker_id
-    assert worker["status"] == "ready"
-    assert worker["gpu_count"] == 2
+    workers = host.worker_status()
+    assert set(workers) == {alice.worker_id}
+    assert workers[alice.worker_id]["status"] == "ready"
+    assert workers[alice.worker_id]["gpu_count"] == 2
     assert client.put(JOB, headers=OWNER, json=host.manifest()).status_code == 201
-    assert json.loads(snapshot.read_bytes())["status"] == "busy"
+    assert host.worker_status()[alice.worker_id]["status"] == "busy"
     revoke_key(host.root, bob)
     assert host.status() == "busy"
     assert client.get(PREFLIGHT, headers=pending).status_code == 401
@@ -154,7 +152,7 @@ def test_expiry_stale_heartbeat_and_restart(host: Rig) -> None:
     assert client.get(PREFLIGHT, headers=initial).status_code == 401
     restarted = bearer(mint(host, key))
     assert host.app.kaggle
-    host.app.kaggle.slot = host.slot = KaggleSlot(host.root)
+    host.restart()
     assert client.get(PREFLIGHT, headers=restarted).status_code == 401
     pending = bearer(mint(host, key))
     host.now += 3600

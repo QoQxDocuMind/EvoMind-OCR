@@ -1,4 +1,4 @@
-"""Versioned HTTP controls and page transfers for the independent Kaggle slot."""
+"""Versioned HTTP controls and page transfers for the Kaggle worker pool."""
 
 import asyncio
 import re
@@ -23,6 +23,7 @@ from services.paddle.kaggle_payloads import (
     SlotError,
     validate_result,
 )
+from services.paddle.kaggle_pool import KagglePool
 from services.paddle.kaggle_slot import (
     DOCUMENT_SECONDS,
     HEARTBEAT_SECONDS,
@@ -64,9 +65,7 @@ class KaggleAPI:
     """Authenticate ownership and recheck deadlines after asynchronous transfers."""
 
     def __init__(self, slot: KaggleSlot, team_verifier: bytes) -> None:
-        self.slot = slot
-        self.team_verifier = team_verifier
-        self.transfers = 0
+        self.pool = KagglePool(slot, team_verifier)
 
     async def _read[T: BaseModel](
         self, request: Request, schema: type[T], credential: bytes | None
@@ -77,9 +76,10 @@ class KaggleAPI:
         return result
 
     def _refresh(self, credential: bytes | None) -> None:
-        if self.slot.refresh(self.team_verifier) != credential:
-            if credential and self.slot.verified_pending(credential):
-                return
+        self.pool.refresh()
+        if credential is not None and not self.pool.authorized(
+            credential, bootstrap=True
+        ):
             raise SlotError(409, "session_changed")
 
     def exchange(
@@ -91,12 +91,10 @@ class KaggleAPI:
         if model is None:
             return _error(503, "model_unavailable")
         try:
-            if request.method == "POST":
-                token, expiry = self.slot.exchange(worker)
-                body = self._profile(model, expiry, True)
+            token, expiry = self.pool.exchange(worker, issue=request.method == "POST")
+            body = self._profile(model, expiry, True)
+            if token:
                 body["session_token"] = token
-            else:
-                body = self._profile(model, self.slot.key_expiry(worker), True)
         except SlotError as exc:
             return _error(exc.code, exc.reason)
         return JSONResponse(body, headers={"Cache-Control": "no-store"})
@@ -107,7 +105,7 @@ class KaggleAPI:
         return {
             **({"preview_version": 1} if preview else {}),
             "protocol": 1,
-            "gateway_instance": self.slot.instance,
+            "gateway_instance": self.pool.primary.instance,
             "expires_at": expires,
             "model": model.model_dump(),
             "use_chart_recognition": False,
@@ -130,7 +128,7 @@ class KaggleAPI:
         except (TimeoutError, ClientDisconnect):
             response = _error(408, "request_interrupted")
         response.headers["Cache-Control"] = "no-store"
-        self.slot.publish_status()
+        self.pool.publish_status()
         return response
 
     async def _route(
@@ -140,25 +138,26 @@ class KaggleAPI:
         model: ModelIdentity | None,
         credential: bytes | None,
     ) -> Response:
-        slot = self.slot
         method = request.method
         if path == "status" and method == "GET":
+            slot = self.pool.representative()
             status = slot.status()
             return JSONResponse(
-                {**status.model_dump(), "gateway_instance": slot.instance}
+                {**status.model_dump(), "gateway_instance": slot.instance},
+                headers=self.pool.headers(),
             )
         if model is None:
             raise SlotError(503, "model_unavailable")
         if path == "identity" and method == "GET":
-            if not slot.status().worker_loaded:
+            if not self.pool.representative().status().worker_loaded:
                 raise SlotError(503, "worker_unavailable")
             return JSONResponse(
                 {"models": [model.model_dump()]},
                 headers={"X-Model-Digest": model.digest},
             )
         if path == "worker/preflight" and method == "GET" and credential:
-            lease = slot.verified_pending(credential)
-            grant = lease.grant if lease else slot.grant
+            lease = self.pool.primary.verified_pending(credential)
+            grant = lease.grant if lease else self.pool.worker(credential).grant
             if not grant:
                 raise SlotError(401, "worker_unauthorized")
             return JSONResponse(
@@ -173,14 +172,11 @@ class KaggleAPI:
             sid = session[1]
             if method == "PUT" and not session[2]:
                 report = await self._read(request, Registration, credential)
-                existing = slot.session
-                lease = slot.verified_pending(credential) if credential else None
-                if not lease and (
-                    not slot.grant
-                    or bytes.fromhex(slot.grant.token_sha256) != credential
-                ):
-                    raise SlotError(409, "session_changed")
-                accepted = slot.register(sid, report, model, lease)
+                if not credential:
+                    raise SlotError(401, "worker_unauthorized")
+                slot, accepted, created = self.pool.register(
+                    credential, sid, report, model
+                )
                 return JSONResponse(
                     {
                         "generation": accepted.generation,
@@ -189,8 +185,9 @@ class KaggleAPI:
                         "stale_seconds": STALE_SECONDS,
                         "remaining_seconds": max(0, int(slot.expires - monotonic())),
                     },
-                    200 if existing else 201,
+                    201 if created else 200,
                 )
+            slot = self.pool.worker(credential)
             if method == "PUT" and session[2]:
                 pulse = await self._read(request, Heartbeat, credential)
                 slot.heartbeat(sid, pulse)
@@ -223,16 +220,7 @@ class KaggleAPI:
             raise SlotError(400, "invalid_reservation")
         handle = raw.encode("ascii")
         key = job[1]
-        if job[3] is not None:
-            return await self._page(
-                request, key, handle, int(job[3]), job[4], credential
-            )
-        if job[2] == "complete" and method == "PUT":
-            slot.complete(key, handle)
-        elif job[2] is None and method == "DELETE":
-            slot.cancel(key, handle)
-            return Response(status_code=204)
-        elif job[2] is None and method == "PUT":
+        if job[2] is None and method == "PUT":
             timeout = RequestDeadline(
                 seconds=float(_single(request, "X-Request-Timeout-Seconds"))
             )
@@ -241,14 +229,28 @@ class KaggleAPI:
             seconds = min(timeout.seconds, DOCUMENT_SECONDS) - (monotonic() - start)
             if seconds <= 0:
                 raise SlotError(410, "attempt_expired")
-            created = slot.reserve(key, handle, manifest, seconds, model)
+            slot, created = self.pool.reserve(key, handle, manifest, seconds, model)
             return JSONResponse(slot.progress(key, handle), 201 if created else 200)
+        owner_slot = self.pool.find(key)
+        if owner_slot is None:
+            raise SlotError(404, "job_unavailable")
+        slot = owner_slot
+        if job[3] is not None:
+            return await self._page(
+                slot, request, key, handle, int(job[3]), job[4], credential
+            )
+        if job[2] == "complete" and method == "PUT":
+            slot.complete(key, handle)
+        elif job[2] is None and method == "DELETE":
+            slot.cancel(key, handle)
+            return Response(status_code=204)
         elif job[2] is not None or method != "GET":
             raise SlotError(404, "unknown_endpoint")
         return JSONResponse(slot.progress(key, handle))
 
     async def _page(
         self,
+        slot: KaggleSlot,
         request: Request,
         job: str,
         handle: bytes,
@@ -256,7 +258,6 @@ class KaggleAPI:
         action: str | None,
         credential: bytes | None,
     ) -> Response:
-        slot = self.slot
         batch = slot.owned(job, handle)
         if action == "result" and request.method == "GET":
             return Response(batch.result(index), media_type="application/json")
@@ -278,7 +279,9 @@ class KaggleAPI:
         if created:
             batch.uploading.add(index)
         try:
-            async with self._transfer(request, "image/png", MAX_IMAGE_BYTES) as data:
+            async with self._transfer(
+                slot, request, "image/png", MAX_IMAGE_BYTES
+            ) as data:
                 await asyncio.to_thread(info.verify, data)
                 self._refresh(credential)
                 batch.require_active()
@@ -290,22 +293,22 @@ class KaggleAPI:
 
     @asynccontextmanager
     async def _transfer(
-        self, request: Request, media: str, limit: int
+        self, slot: KaggleSlot, request: Request, media: str, limit: int
     ) -> AsyncIterator[bytes]:
         # Limit concurrent reads, including retries. Never queue large request bodies.
-        active = self.slot.reservation
+        active = slot.reservation
         if not active:
             raise SlotError(410, "attempt_closed")
-        if self.transfers >= 2:
+        if slot.transfers >= 2:
             raise SlotError(429, "transfer_limit")
-        self.transfers += 1
+        slot.transfers += 1
         try:
             seconds = min(60.0, active.deadline - monotonic())
             if seconds <= 0:
                 raise SlotError(410, "attempt_closed")
             yield await read_body(request, media, limit, seconds)
         finally:
-            self.transfers -= 1
+            slot.transfers -= 1
 
     async def _worker(
         self,
@@ -315,7 +318,7 @@ class KaggleAPI:
         credential: bytes | None,
         model: ModelIdentity,
     ) -> Response:
-        slot = self.slot
+        slot = self.pool.worker(credential)
         session = slot.current(
             _single(request, "X-OCR-Session"), _single(request, "X-OCR-Generation")
         )
@@ -388,7 +391,7 @@ class KaggleAPI:
             )
             image = batch.check_result(claim, info)
             async with self._transfer(
-                request, "application/json", MAX_RESULT_BYTES
+                slot, request, "application/json", MAX_RESULT_BYTES
             ) as data:
                 await asyncio.to_thread(validate_result, data, info, image)
                 self._refresh(credential)

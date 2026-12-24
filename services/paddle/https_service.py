@@ -258,9 +258,10 @@ class PaddleHTTPS:
         path = request.scope["path"]
         state = self._status()
         if request.method == "GET" and path == "/capabilities":
-            slot = self.kaggle.slot if self.kaggle else None
-            if slot:
-                slot.refresh(self.verifier)
+            slot = None
+            if self.kaggle:
+                self.kaggle.pool.refresh()
+                slot = self.kaggle.pool.representative()
             snapshot = discover(
                 self.baseline,
                 self.pipeline.identity,
@@ -386,10 +387,11 @@ class PaddleHTTPS:
         if self.kaggle and path.startswith(PREFIX):
             route = path.removeprefix(PREFIX)
             worker = route.startswith("worker/")
-            slot = self.kaggle.slot
-            credential = slot.refresh(self.verifier)
+            pool = self.kaggle.pool
+            pool.refresh()
+            credential = None
             if route == "worker/exchange":
-                key = slot.worker_key(request.headers.get("authorization", ""))
+                key = pool.primary.worker_key(request.headers.get("authorization", ""))
                 verifier = bytes.fromhex(key.verifier) if key else None
                 denied = self._authenticate(
                     request,
@@ -402,14 +404,14 @@ class PaddleHTTPS:
                 return self.kaggle.exchange(request, key, self.pipeline.identity)
             if worker:
                 registration = SESSION.fullmatch(route)
-                if (route == "worker/preflight" and request.method == "GET") or (
-                    registration and not registration[2] and request.method == "PUT"
-                ):
-                    token = request.headers.get("authorization", "").partition(" ")[2]
-                    if token.startswith("evss_") and token.isascii():
-                        digest = hashlib.sha256(token.encode("ascii")).digest()
-                        if slot.verified_pending(digest):
-                            credential = digest
+                bootstrap = (
+                    route == "worker/preflight" and request.method == "GET"
+                ) or (registration and not registration[2] and request.method == "PUT")
+                token = request.headers.get("authorization", "").partition(" ")[2]
+                if token.isascii():
+                    digest = hashlib.sha256(token.encode("ascii")).digest()
+                    if pool.authorized(digest, bool(bootstrap)):
+                        credential = digest
             denied = self._authenticate(
                 request,
                 credential if worker else self.verifier,
@@ -503,9 +505,11 @@ class PaddleHTTPS:
                     await receive()
                 break
             except TimeoutError:
-                if self.kaggle and self.kaggle.slot.needs_refresh:
-                    self.kaggle.slot.refresh(self.verifier)
-                    self.kaggle.slot.publish_status()
+                if self.kaggle and any(
+                    slot.needs_refresh for slot in self.kaggle.pool.slots
+                ):
+                    self.kaggle.pool.refresh()
+                    self.kaggle.pool.publish_status()
                 status = self._status()
                 if (
                     status.status == "paused"
