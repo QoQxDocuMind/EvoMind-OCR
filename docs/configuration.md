@@ -7,7 +7,7 @@ uv run --locked --project environments/test python -m services.paddle.config
 uv run --locked --project environments/test python -m pytest -q tests
 ```
 
-The first command lists the settings fingerprints or exits with an error. The HTTPS entry point validates configuration once at startup. Idle reloads reuse that snapshot. Rebuild and reimport the [Kaggle notebook](../services/paddle/kaggle/README.md) after worker or settings changes. Neither process watches the checkout for edits.
+The first command lists the settings fingerprints or exits with an error. The HTTPS entry point validates configuration once at startup. Kaggle uses the settings at its pinned Git commit. Ask the operator for an updated [private launcher](../services/paddle/kaggle/README.md) to pick up reviewed worker or settings changes. Neither process watches the checkout for edits.
 
 ## Worker settings
 

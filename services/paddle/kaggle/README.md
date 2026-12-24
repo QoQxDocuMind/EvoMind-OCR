@@ -7,9 +7,9 @@ images and may run one page per GPU. Treat those images as sensitive.
 
 ## Run on Kaggle
 
-1. Download [EvoMind-Kaggle-v1.0.0.ipynb](https://github.com/QoQxDocuMind/EvoMind-OCR/releases/download/kaggle-v1.0.0/EvoMind-Kaggle-v1.0.0.ipynb)
-   and import it into a **private** Kaggle notebook. Enable Internet and select
-   a GPU. Check the provider's terms and your team's document policy first.
+1. Request the four-cell notebook privately from your operator. Import it into
+   a **private** Kaggle notebook. Enable Internet and select a GPU. Check the
+   provider's terms and your team's document policy first.
 2. Ask the host operator for your [individual key](../HTTPS.md#operator-controls).
    In **Add-ons → Secrets**, save it as `EVOMIND_KAGGLE_WORKER_KEY` and enable
    it for the notebook. Never paste keys into cells or use the team's Core API key.
@@ -19,8 +19,8 @@ images and may run one page per GPU. Treat those images as sensitive.
 
 | Cell | What it does |
 | --- | --- |
-| 1 | Sets `GPU_COUNT = 1` by default and identifies the pinned release and gateway. |
-| 2 | Downloads the release ZIP over HTTPS and checks its SHA-256 before extraction or execution. |
+| 1 | Sets `GPU_COUNT = 1` by default and identifies the pinned commit and gateway. |
+| 2 | Fetches only required files from that commit over HTTPS and verifies their combined SHA-256 before running the bootstrap. |
 | 3 | Installs a verified uv bootstrap, Python 3.12 and locked GPU packages in an isolated directory. Verifies the two pinned model snapshots. |
 | 4 | Reads the Kaggle secret, exchanges it for a session and runs one worker. |
 
@@ -32,7 +32,10 @@ and run cells 1, 3 and 4. Cell 2 creates a new temporary installation each time.
 
 Allow up to 600 seconds for checkpoint preparation and 600 seconds per GPU
 load. Each GPU must match the frozen identity. A single-page job uses one GPU.
-Only one worker can register at a time. Interrupt cell 4 after the current
+The pool supports six concurrent notebooks, one per individual key. Each
+worker runs one document at a time. Never reuse another operator's secret.
+The same notebook also works with older single-worker gateways.
+Interrupt cell 4 after the current
 document finishes to stop. Wait up to 45 seconds after an abrupt disconnect.
 End the Kaggle session to release its temporary environment and model cache.
 
@@ -41,28 +44,22 @@ stopping the old worker. To restart without changing GPU count, rerun cell 4
 alone. A personal key lasts 90 days unless rotated or revoked. Each launch
 receives a fresh session lasting at most one hour. No background renewal runs.
 
-## Publish a new worker
+## Worker updates
 
-From a clean release checkout, choose a **new** tag and an empty output folder
-outside the repository. For example:
+The launcher pins a full commit of this repository, not a moving branch or a
+release ZIP. Internet access to `raw.githubusercontent.com` is required.
+The verified files include worker code, TOML settings, dependency lock and
+the public gateway certificate. Local edits and subsequent pushes do not
+change a running or reimported notebook.
 
-```powershell
-$tag = "kaggle-v1.0.0"
-$out = New-Item -ItemType Directory -Path (Join-Path $env:TEMP $tag)
-uv run --locked --project environments/test python -m services.paddle.kaggle.notebook "$out\EvoMind-Kaggle-v1.0.0.ipynb" --release $tag --run-all
-```
+After reviewing worker, settings, certificate or lock changes, the operator
+must generate and privately distribute a new launcher for the intended commit.
+Do not publish notebooks or desktop tools in Git or GitHub Releases. If a
+download fails, check Internet access and retry cell 2. If verification fails,
+stop and ask for a fresh launcher; never disable the check.
 
-Review both files and publish the notebook and `evomind-kaggle-worker.zip`
-together as assets of that GitHub release. Without `--run-all` the notebook
-installs packages only by default. The notebook pins the **exact ZIP bytes**.
-Never replace an asset in place. A checksum failure stops execution; reimport
-a matching notebook from a trusted release rather than disabling verification.
-
-The ZIP contains allowlisted source, validated settings, the dependency lock
-and the public certificate. It excludes model weights, credentials and documents.
-Rebuild after changing code, settings, lockfile or certificate. Profile A is
-the baseline; [document previews](../HTTPS.md#kaggle-previews) can override
-supported settings without rebuilding.
+Profile A is the baseline; [document previews](../HTTPS.md#kaggle-previews)
+can override supported settings without a new pin.
 
 ## Execution and verification
 

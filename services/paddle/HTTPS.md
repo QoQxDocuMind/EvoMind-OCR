@@ -267,41 +267,34 @@ public certificate bundle and team credential. Keep the Core and notebook
 trust anchors synchronized. The model digest check is independent of TLS.
 Client configuration and durable page recovery belong to EvoMind-Core.
 
-## Kaggle slot and worker registration (Step 7C.1)
+## Kaggle worker pool
 
-The same HTTPS process serves a separate slot under `/kaggle/v1`. No new port,
-database, task or GPU process is required. The slot starts offline. The gateway
-handles registration, reservations and temporary page transfers. Core and the
-UI remain on each teammate's device. Keep the selector and actual notebook
-disabled until their separate rollout. The [Step 7D notebook guide](kaggle/README.md)
-covers building the private notebook and enabling its optional preflight.
+The same HTTPS process serves six independent sessions under `/kaggle/v1`.
+One individual key may register one session with one or two GPUs. A second
+session using the same key, a duplicate session ID or a seventh registration
+gets HTTP 409. Legacy single-grant mode remains exclusive and is not pooled.
+No additional ports, credentials on the client, or notebook changes are required.
+
+Kaggle routes one document per worker, round-robin among healthy free sessions
+compatible with the requested settings. The selection and reservation happen
+together after the manifest is validated. Busy callers get a conflict, never a
+waiting ticket or automatic Local fallback. A document does not span workers
+during an attempt. After a confirmed interruption, Core can request one fresh
+reservation for only the missing pages within the original time budgets. If no
+worker is free, retry manually. See the [notebook guide](kaggle/README.md).
 
 ### Operator controls
 
-On the home PC, double-click [Kaggle Keys.pyw](../../scripts/Kaggle%20Keys.pyw)
-with Python 3.11+ and Tk installed. The launcher targets `D:\Services\EvoMind-OCR`.
-Only a Windows operator with access to the host's security directory should use
-it. Opening the window only reads status. No network admin endpoint is exposed.
+Only trusted operators with local access to the host security directory
+manage individual worker keys. The Windows manager is a separate host tool,
+not part of the public worker, gateway package, or HTTP API.
 
-1. After deploying worker-key support, select **Individual workers → Add & copy**
-   and enter a unique teammate name. Deliver the key privately once. The operator
-   attaches it as `EVOMIND_KAGGLE_WORKER_KEY` in their private notebook session.
-   Do not put it in a notebook cell or Core's environment. Clear the clipboard.
-2. The list refreshes every five seconds. GPU count and session expiry reflect
-   the latest local snapshot, not a permanent allocation. The host stops
-   accepting new documents in the last ten minutes. A session can handle
-   multiple documents. Restart the worker cell after the hour, not after each PDF.
-3. **Rotate & copy** replaces only the selected key for another 90 days.
-   **Revoke** removes it. Both actions interrupt that operator's active work.
-   Revocation takes effect on the next authorization check or lifecycle tick.
-   The registry cannot recover plaintext. Restrict the host folder to the
-   service and trusted operators. Do not reuse a key between teammates.
-
-**Migration:** deploy the updated gateway first, then import the matching
-notebook. For an older gateway or rollback, use the old notebook with
-**Legacy session → Generate & copy** and `EVOMIND_KAGGLE_SESSION`. Leave
-**Allow reconnects** unchecked on the original gateway. Legacy controls
-change only the legacy grant. Do not restore expired or revoked files.
+Issue a separate 90-day key per operator and deliver it privately. Attach it
+to a private notebook as `EVOMIND_KAGGLE_WORKER_KEY`, never as a Core setting
+or a cell literal. An individual session lasts up to one hour and can handle
+multiple documents. Restart the worker cell when the session ends. Rotation
+or revocation interrupts that operator's work only. Never restore expired or
+revoked credentials. Legacy grants are for single-worker rollback only.
 
 Use a private test root for local verification. The service reads these paths
 relative to its existing security directory.
@@ -309,7 +302,7 @@ relative to its existing security directory.
 | File | Function |
 |---|---|
 | `auth/kaggle-workers/<id>.json` | Per-person name, opaque ID, SHA-256 verifier and issue/expiry timestamps. No plaintext key. |
-| `kaggle-worker-status.json` | Operator-only snapshot with worker ID, last heartbeat, state, GPU count and session expiry. Never used for authorization. |
+| `kaggle-worker-status.json` | Operator-only workers array with worker ID, last heartbeat, state, GPU count and session expiry per key. Never used for authorization. |
 | `auth/kaggle-session.json` | One grant with `token_sha256` (64 lowercase hex digits), `issued_at` and `expires_at` (integer Unix seconds UTC), and optional boolean `reusable` (default false). Maximum lifetime is 3,600 seconds. |
 | `auth/kaggle-used.sha256` | Service-written marker for the last consumed single-use verifier. Preserve this marker across restarts. |
 | `kaggle.waiting` | Optional operator confirmation of a queue. Expires after one hour by modification time and clears at registration. |
@@ -334,7 +327,7 @@ returns a private `session_token` in a no-store response. Its deadline is
 the earlier of key expiry and the configured session cap (at most one hour).
 The gateway retains a verifier in memory only. Exchanging again supersedes
 that worker's unregistered token. No exchange reserves the GPU slot.
-The first valid registration wins; an active worker cannot be displaced.
+Only registration consumes capacity; no active worker can be displaced.
 Use the temporary bearer for registration and all subsequent worker traffic.
 Logout, lost heartbeat, gateway restart, rotation or revocation invalidates
 the session; restart the worker cell with a valid individual key.
@@ -369,8 +362,11 @@ worker and team credentials are scoped separately. Missing or wrong bearer
 credentials return 401. Throttling is independent for Local, Kaggle client
 and notebook requests.
 
-- `GET /status` returns aggregate availability, remaining seconds, GPU count,
-  heartbeat age and gateway_instance. The first healthy heartbeat with all
+- `GET /status` returns a compatible v1 snapshot of a representative worker
+  (prefer ready), including its GPU count, heartbeat age and gateway instance.
+  The headers `X-Kaggle-Capacity`, `X-Kaggle-Connected` and `X-Kaggle-Available`
+  count sessions, not GPUs. They do not identify operators. Connected includes
+  registered sessions awaiting their first heartbeat. The first healthy heartbeat with all
   GPUs available enables admission. Less than 600 seconds of remaining grant
   time closes new admissions. Waiting requires an explicit operator marker.
 - `GET /identity` returns the Local-compatible models envelope and
@@ -383,7 +379,7 @@ and notebook requests.
   X-OCR-Reservation and a positive X-Request-Timeout-Seconds. The deadline
   includes the control upload and is capped at 600 seconds. An identical
   owner and manifest retry returns 200 without extending the original 201
-  admission. Other contenders receive 409 while the slot is busy.
+  admission. Other contenders receive 409 when all compatible workers are busy.
 - `DELETE /jobs/{job_id}` requires the owner handle. Identical cancellations
   are safe. Closed attempt IDs are fenced for 15 minutes in memory. After a
   gateway restart, use a new instance ID and a new attempt.

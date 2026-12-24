@@ -7,7 +7,7 @@ The gateway exposes independent Local and Kaggle reservations. [Local FIFO admis
 ## Service settings
 
 [Review the TOML configuration](docs/configuration.md) and compare parsing profiles offline.
-The HTTPS worker reads a snapshot at startup. The Kaggle notebook embeds validated settings at build time. Profile A remains the default. [Local](services/paddle/HTTPS.md#document-previews) and [Kaggle](services/paddle/HTTPS.md#kaggle-previews) previews accept bounded prediction settings for a single reservation without changing startup settings.
+The HTTPS worker reads a snapshot at startup. The private Kaggle launcher fetches reviewed settings from the same pinned commit as the worker. Profile A remains the default. [Local](services/paddle/HTTPS.md#document-previews) and [Kaggle](services/paddle/HTTPS.md#kaggle-previews) previews accept bounded prediction settings for a single reservation without changing startup settings.
 
 Use authenticated [`GET /capabilities`](services/paddle/HTTPS.md#backend-and-profile-discovery) to check profile support, Local queue space and Kaggle availability before reserving a document.
 
@@ -22,10 +22,10 @@ Run commands from this repository root. Use uv 0.9.27 and Python 3.13 for local 
 | Target | Project | Python | Selection |
 | --- | --- | --- | --- |
 | Windows x64, RTX 5060 Ti | [Windows GPU](environments/windows-gpu/pyproject.toml) | 3.13 | Default GPU group, CUDA 12.9, cuDNN 9.9.0.52 |
-| Kaggle Linux x86-64 | [Notebook bundle](services/paddle/pyproject.toml) | 3.12 | GPU and Kaggle groups, CUDA 12.6, cuDNN 9.5.1.17 |
+| Kaggle Linux x86-64 | [Worker dependencies](services/paddle/pyproject.toml) | 3.12 | GPU and Kaggle groups, CUDA 12.6, cuDNN 9.5.1.17 |
 | Offline inference simulation and CI | [Tests](environments/test/pyproject.toml) | 3.13 | No Paddle, CUDA, GPU, host secrets or Core checkout |
 
-The GPU profiles share PaddleOCR 3.8.0, PaddleX 3.8.0 and PaddlePaddle GPU 3.2.2. The notebook generator already bundles the Linux-compatible lock. Its setup disables the default CPU group. Do not sync that project into the Windows host environment.
+The GPU profiles share PaddleOCR 3.8.0, PaddleX 3.8.0 and PaddlePaddle GPU 3.2.2. The Kaggle bootstrap uses the pinned Linux lock without the default CPU group. Do not sync that project into the Windows host environment.
 
 ## Check the extraction
 
@@ -44,14 +44,14 @@ uv tree --locked --project environments/windows-gpu --python-platform x86_64-pc-
 uv tree --locked --project services/paddle --python-platform x86_64-unknown-linux-gnu --python-version 3.12 --no-default-groups --group gpu --group kaggle
 ```
 
-For Kaggle, [download the four-cell notebook](https://github.com/QoQxDocuMind/EvoMind-OCR/releases/download/kaggle-v1.0.0/EvoMind-Kaggle-v1.0.0.ipynb) and follow the [Kaggle guide](services/paddle/kaggle/README.md). It downloads and verifies the matching worker release automatically. Never paste a worker key into a cell.
+For Kaggle, obtain the private launcher from your operator and follow the [worker guide](services/paddle/kaggle/README.md). No GitHub release asset is required. Never paste a worker key into a cell.
 
 ## Host operation
 
-On the home PC, double-click [Kaggle Keys.pyw](scripts/Kaggle%20Keys.pyw).
-**Individual workers** issues 90-day keys for the updated gateway. The private
-notebook exchanges a key for a session lasting up to one hour. Keep using
-**Legacy session** with single-use keys on older gateways until rollout.
+The Windows manager and the notebook are distributed outside this repository.
+Each operator has a separate 90-day key. The notebook exchanges it for a session
+lasting up to one hour. The six-session pool selects a free worker for each
+Kaggle document. Full pools reject immediately; only Local has a queue.
 See [operator controls](services/paddle/HTTPS.md#operator-controls).
 
 Read the [HTTPS and reservation guide](services/paddle/HTTPS.md) before starting a listener. The Windows scripts require an explicit `-Root` pointing to a separately provisioned host directory. Use a disposable root for development. Keep private TLS material, credentials, logs and caches outside Git. The certificate in `certs/` is public and is bundled under the worker's expected filename.
@@ -60,6 +60,6 @@ The Windows lock reproduces the reviewed host package versions. A deployment mus
 
 ## Source and scope
 
-Extracted from EvoMind-Core review tree `f8b583575418d39986d9ad247687792401a9d814` (Step 7E.1). The source includes pending work beyond the deployed Step 6 gateway. The package paths remain under `services.paddle` for spawned workers and notebook packaging.
+Extracted from EvoMind-Core review tree `f8b583575418d39986d9ad247687792401a9d814` (Step 7E.1). The package paths remain under `services.paddle` for spawned workers and the private launcher.
 
 The Windows production launcher and automated deployment remain outside this step. The HTTP development launcher in `services/paddle/service.py` has no authentication. Keep it on loopback.
