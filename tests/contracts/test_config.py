@@ -26,7 +26,7 @@ from services.paddle.config import (
     Parsing,
     load_config,
 )
-from services.paddle.kaggle import gpu, notebook
+from services.paddle.kaggle import gpu
 from services.paddle.kaggle.transport import FROZEN
 
 
@@ -418,20 +418,13 @@ def test_two_gpu_registration_must_fit_session(directory: Path) -> None:
         load_config(directory)
 
 
-def test_notebook_tracks_settings_only(
-    directory: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_kaggle_defaults_resolve_from_config(directory: Path) -> None:
     config = load_config(directory)
-    original = notebook.bundle(config)
     path = directory / "kaggle.toml"
     with path.open("a") as stream:
-        stream.write("\n# local note excluded from archive\n")
-    assert notebook.bundle(load_config(directory)) == original
+        stream.write("\n# local note\n")
+    assert load_config(directory) == config
     _replace(path, "default_gpus = 1", "default_gpus = 2")
     updated = load_config(directory)
-    assert notebook.bundle(updated) != original
-    monkeypatch.setattr(notebook, "load_config", lambda root: updated)
-    dest = directory.parent / "rebuilt.ipynb"
-    notebook.build(dest)
-    assert "GPU_COUNT = 2" in dest.read_text(encoding="utf-8")
-    assert BASELINE_FINGERPRINT in dest.read_text(encoding="utf-8")
+    assert updated.kaggle.default_gpus == 2
+    assert updated.resolve().settings.fingerprint == BASELINE_FINGERPRINT

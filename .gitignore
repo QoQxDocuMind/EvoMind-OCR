@@ -17,6 +17,8 @@ build/
 .env.*
 !.env.example
 security/
+*.dpapi
+worker-key-copies/
 kaggle-workers/
 kaggle-worker-status.json
 secrets/
@@ -48,6 +50,11 @@ official_models/
 artifacts/
 releases/
 *.ipynb
+/scripts/Kaggle Keys.pyw
+/scripts/kaggle_key.py
+/scripts/worker_vault.py
+/services/paddle/kaggle/notebook.py
+/tests/unit/test_kaggle_key.py
 *.pdf
 *.png
 *.jpg

@@ -2,23 +2,21 @@
 
 import base64
 import hashlib
-import io
 import json
 import ssl
 from pathlib import Path
-from zipfile import ZipFile
 
-from services.paddle.kaggle import notebook, transport
+from services.paddle.kaggle import transport
 from services.paddle.worker import page_response
 from tests.fixtures import _NATIVE_BLOCKS, _SETTINGS, recording_pipeline
 from tests.gateway import IDENTITY, JOB, NOTEBOOK, OWNER, SESSION, TEAM, WORKER, Rig
 from tests.pages import PNG, _headers, _result, _sha
 
 
-def test_notebook_uses_the_reviewed_public_certificate() -> None:
+def test_worker_uses_the_reviewed_public_certificate() -> None:
     assert transport.ORIGIN == "https://ocr.kitsuracloud.com:9443"
-    with ZipFile(io.BytesIO(notebook.bundle())) as bundle:
-        pem = bundle.read("kitsura-ocr.crt").decode("ascii")
+    certificate = Path(__file__).resolve().parents[2] / "certs/kitsura-ocr.crt"
+    pem = certificate.read_text(encoding="ascii")
     assert pem.count("-----BEGIN") == 1
     der = ssl.PEM_cert_to_DER_cert(pem)
     assert hashlib.sha256(der).hexdigest() == (

@@ -1,4 +1,4 @@
-"""Linux operator helpers executed from the verified worker release."""
+"""Linux setup and launch helpers for a verified worker snapshot."""
 
 import hashlib
 import io

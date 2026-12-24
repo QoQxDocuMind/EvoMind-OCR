@@ -6,7 +6,6 @@ import sys
 import time
 from collections.abc import AsyncIterator
 from contextlib import suppress
-from io import BytesIO
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock
@@ -14,9 +13,8 @@ from unittest.mock import MagicMock
 import httpx
 import pytest
 
-from scripts import kaggle_key
 from services.paddle import worker_keys
-from services.paddle.kaggle import notebook, transport
+from services.paddle.kaggle import bootstrap, transport
 from services.paddle.kaggle.coordinator import Coordinator, exchange, preflight
 from services.paddle.kaggle_slot import KaggleSlot
 from services.paddle.worker_keys import KEY_SECONDS, issue_key, list_keys, revoke_key
@@ -44,7 +42,6 @@ def bearer(token: str) -> dict[str, str]:
 @pytest.fixture
 def host(rig: Rig, monkeypatch: pytest.MonkeyPatch) -> Rig:
     monkeypatch.setattr(worker_keys, "time", lambda: rig.now)
-    monkeypatch.setattr(kaggle_key, "time", lambda: rig.now)
     return rig
 
 
@@ -121,10 +118,13 @@ def test_two_operators_one_slot_and_isolated_revocation(host: Rig) -> None:
     pulse = dict(generation=generation, sequence=1, available_slots=2, healthy=True)
     assert client.put(PULSE, headers=active, json=pulse).status_code == 200
     assert host.status() == "ready"
-    rows = kaggle_key.worker_rows(host.root)
-    assert rows[0][:3] == (alice, "Ready", "2") and rows[1][1] == "Offline"
+    snapshot = host.root / "kaggle-worker-status.json"
+    worker = json.loads(snapshot.read_bytes())
+    assert worker["worker_id"] == alice.worker_id
+    assert worker["status"] == "ready"
+    assert worker["gpu_count"] == 2
     assert client.put(JOB, headers=OWNER, json=host.manifest()).status_code == 201
-    assert kaggle_key.worker_rows(host.root)[0][1] == "Busy"
+    assert json.loads(snapshot.read_bytes())["status"] == "busy"
     revoke_key(host.root, bob)
     assert host.status() == "busy"
     assert client.get(PREFLIGHT, headers=pending).status_code == 401
@@ -200,15 +200,7 @@ def test_revoked_while_registering(host: Rig) -> None:
     assert host.status() == "offline"
 
 
-def test_run_all_uses_secret_only_via_stdin(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    dest = tmp_path / "auto.ipynb"
-    notebook.build(dest, run_all=True)
-    cells = json.loads(dest.read_bytes())["cells"]
-    code = ["".join(cell["source"]) for cell in cells if cell["cell_type"] == "code"]
-    assert "START_WORKER = True" in code[0]
-    assert "EVOMIND_KAGGLE_SESSION" not in dest.read_text(encoding="utf-8")
+def test_bootstrap_uses_secret_only_via_stdin(monkeypatch: pytest.MonkeyPatch) -> None:
     key = "evwk_" + "a" * 32 + "_" + "b" * 43
     secret = MagicMock(return_value=key)
     monkeypatch.setitem(
@@ -219,39 +211,20 @@ def test_run_all_uses_secret_only_via_stdin(
     process = MagicMock()
     child = process.Popen.return_value.__enter__.return_value
     child.returncode = 0
-    scope: dict[str, object] = {}
-    exec(code[0], scope)
-    payload = (tmp_path / notebook.ASSET).read_bytes()
-    monkeypatch.setattr(
-        "urllib.request.urlopen", lambda *args, **kwargs: BytesIO(payload)
-    )
-    monkeypatch.setattr("tempfile.mkdtemp", lambda **kwargs: str(tmp_path))
-    exec(code[1], scope)
-    worker = scope["worker"]
-    assert isinstance(worker, dict) and worker["root"] == tmp_path
-    worker["install"] = MagicMock()
-    worker["run_worker"].__globals__["subprocess"] = process
-    for cell in code[2:]:
-        exec(cell, scope)
-    process.run.assert_called_once()
-    assert process.run.call_args.args[0][-1] == "services.paddle.kaggle.checkpoints"
-    secret.assert_called_once_with("EVOMIND_KAGGLE_WORKER_KEY")
-    child.communicate.assert_called_once_with(input=key.encode())
-    assert process.Popen.call_args.args[0][-3:] == ["run", "--gpus", "1"]
-    assert key not in str(process.Popen.call_args)
-    assert key not in dest.read_text(encoding="utf-8")
-    assert "credential" not in scope
-    scope["GPU_COUNT"] = 2
-    exec(code[-1], scope)
-    assert process.Popen.call_args.args[0][-3:] == ["run", "--gpus", "2"]
+    monkeypatch.setattr(bootstrap, "subprocess", process)
+    for count in (1, 2):
+        bootstrap.run_worker("run", count)
+        secret.assert_called_with("EVOMIND_KAGGLE_WORKER_KEY")
+        child.communicate.assert_called_with(input=key.encode())
+        assert process.Popen.call_args.args[0][-3:] == ["run", "--gpus", str(count)]
+        assert key not in str(process.Popen.call_args)
     assert secret.call_count == 2
-    process.run.assert_called_once()
 
 
 def test_worker_reconnects_and_delivers_pages(tmp_path: Path) -> None:
     rig = Rig(tmp_path)
     _, key = issue_key(rig.root, "Worker")
-    certificate = notebook.ROOT / "certs/kitsura-ocr.crt"
+    certificate = Path(__file__).resolve().parents[2] / "certs/kitsura-ocr.crt"
 
     async def work() -> None:
         async with transport.client(certificate, key, exchange_only=True) as private:

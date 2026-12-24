@@ -1,21 +1,18 @@
 """Offline notebook acceptance using the real ASGI gateway and simulated GPUs."""
 
 import asyncio
-import hashlib
 import json
 import subprocess
 import time
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager, suppress
-from io import BytesIO
 from pathlib import Path
-from zipfile import ZipFile
 
 import httpx
 import pytest
 
 from services.paddle.config import ConfigError, PredictionSettings, load_config
-from services.paddle.kaggle import gpu, notebook, transport
+from services.paddle.kaggle import gpu, transport
 from services.paddle.kaggle.coordinator import Coordinator, preflight
 from services.paddle.kaggle.gpu import GPU, Engine, ProcessEngine
 from services.paddle.kaggle.transport import FROZEN, RejectedError
@@ -364,7 +361,7 @@ def test_ambiguous_reply_replays_same_claim_and_redirect_fails() -> None:
                 )
             assert len(requests) == 3
         async with transport.client(
-            notebook.ROOT / "certs/kitsura-ocr.crt", "fixture"
+            Path(__file__).resolve().parents[2] / "certs/kitsura-ocr.crt", "fixture"
         ) as secure:
             with pytest.raises(ValueError, match="destination"):
                 await secure.get("https://elsewhere.invalid/")
@@ -515,75 +512,3 @@ class PaddleOCRVL:
     finally:
         local.close()
     assert (tmp_path / "local.log").read_text().count("Worker ready pid=") == 1
-
-
-def test_notebook_offline_defaults_and_contents(tmp_path: Path) -> None:
-    dest = tmp_path / "worker.ipynb"
-    notebook.build(dest)
-    original = dest.read_bytes()
-    notebook.build(dest)
-    assert dest.read_bytes() == original
-    nb = json.loads(dest.read_bytes())
-    for cell in nb["cells"]:
-        if cell["cell_type"] == "code":
-            assert cell["outputs"] == [] and cell["execution_count"] is None
-    code = [
-        "".join(cell["source"]) for cell in nb["cells"] if cell["cell_type"] == "code"
-    ]
-    for src in code:
-        compile(src, "cell", "exec")
-    assert len(code) == len(nb["cells"]) == 4
-    assert len(original) < 8192 and b"ARCHIVE =" not in original
-    assert "CHECK_GATEWAY = False" in code[0] and "START_WORKER = False" in code[0]
-    assert f"{notebook.RELEASES}/{notebook.RELEASE}/{notebook.ASSET}" in code[0]
-    bundle = (tmp_path / notebook.ASSET).read_bytes()
-    assert hashlib.sha256(bundle).hexdigest() in code[0]
-    with ZipFile(BytesIO(bundle)) as archive:
-        config = load_config()
-        assert "services/paddle/kaggle/checkpoints.py" in archive.namelist()
-        assert set(archive.namelist()) == set(notebook.SOURCES) | {
-            "kitsura-ocr.crt"
-        } | set(notebook._settings(config))
-        archive.extractall(tmp_path / "unpacked")
-        assert load_config(tmp_path / "unpacked" / "config") == config
-        assert b"BEGIN CERTIFICATE" in archive.read("kitsura-ocr.crt")
-        assert not any(
-            b"PRIVATE KEY-----" in archive.read(name) for name in archive.namelist()
-        )
-
-
-def test_notebook_rejects_modified_release(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    dest = tmp_path / "worker.ipynb"
-    with pytest.raises(ValueError):
-        notebook.build(dest, release="main")
-    notebook.build(dest, run_all=True)
-    code = ["".join(cell["source"]) for cell in json.loads(dest.read_bytes())["cells"]]
-    scope: dict[str, object] = {"worker": object(), "prepared": True}
-    exec(code[0], scope)
-    monkeypatch.setattr(
-        "urllib.request.urlopen", lambda *args, **kwargs: BytesIO(b"bad")
-    )
-    with pytest.raises(RuntimeError, match="checksum mismatch"):
-        exec(code[1], scope)
-    assert scope["worker"] is None and not scope["prepared"]
-
-
-def test_notebook_verifies_before_reading_secret(tmp_path: Path) -> None:
-    dest = tmp_path / "worker.ipynb"
-    notebook.build(dest, run_all=True)
-    code = ["".join(cell["source"]) for cell in json.loads(dest.read_bytes())["cells"]]
-
-    def reject(timeout: int) -> None:
-        assert timeout == load_config().kaggle.model_load_seconds
-        raise RuntimeError("checkpoint verification failed")
-
-    scope: dict[str, object] = {
-        "worker": {"install": lambda: None, "prepare_checkpoints": reject}
-    }
-    exec(code[0], scope)
-    with pytest.raises(RuntimeError, match="checkpoint verification failed"):
-        exec(code[2], scope)
-    with pytest.raises(RuntimeError, match="setup cell"):
-        exec(code[3], scope)

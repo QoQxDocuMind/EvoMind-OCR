@@ -1,4 +1,4 @@
-"""Host-only worker registry shared by the gateway and the desktop tool."""
+"""File-backed worker registry for gateway authentication."""
 
 import hashlib
 import json
