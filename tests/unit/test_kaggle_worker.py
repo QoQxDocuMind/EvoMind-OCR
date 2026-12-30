@@ -417,6 +417,8 @@ class device:
 from pathlib import Path
 import os
 class PaddleOCRVL:
+    from unittest.mock import Mock
+    paddlex_pipeline = Mock()
     def __init__(self, **kwargs):
         if os.environ["EXPECTED_GPU"] != "local":
             assert os.environ["CUDA_VISIBLE_DEVICES"]==os.environ["EXPECTED_GPU"]
@@ -445,7 +447,7 @@ class PaddleOCRVL:
     for name, version in (
         ("paddleocr", "3.8.0"),
         ("paddlex", "3.8.0"),
-        ("paddlepaddle_gpu", "3.2.2"),
+        ("paddlepaddle_gpu", "3.3.1"),
     ):
         metadata = tmp_path / f"{name}-{version}.dist-info"
         metadata.mkdir()

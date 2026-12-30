@@ -7,6 +7,7 @@ import logging
 import math
 import multiprocessing
 import os
+import sys
 import time
 from collections.abc import Callable
 from contextlib import suppress
@@ -21,6 +22,7 @@ from typing import TYPE_CHECKING, Literal, Protocol
 
 from pydantic import BaseModel, ConfigDict, Field, JsonValue
 
+from services.paddle.lifecycle import Engine, MODEL
 from services.paddle.config import (
     ConfigError,
     Configuration,
@@ -89,7 +91,7 @@ class ModelIdentity(BaseModel):
         "PaddleOCR-VL-1.8;layout=true;layout_model=PP-DocLayoutV4;layout_deform=false;"
         "merge_layout_blocks=false;orientation=false;unwarping=false;"
         "ocr_for_image_block=false;restructuring=false;"
-        "generation=native-greedy-default;max_new_tokens=4096"
+        "generation=vllm-0.19.0-greedy-selective-v1;max_new_tokens=4096"
     )
     runtime: str
     quantization: str = "native"
@@ -99,7 +101,7 @@ class ModelIdentity(BaseModel):
 FROZEN = ModelIdentity(
     revision="PaddleOCR-VL-1.8",
     digest="1bebc763e16b2a90695e2b2bac0896f42c7047e4d82f983b097e40b5586ba74f",
-    runtime="paddleocr==3.8.0;paddlex==3.8.0;paddlepaddle-gpu==3.2.2",
+    runtime="paddleocr==3.8.0;paddlex==3.8.0;paddlepaddle-gpu==3.3.1",
 )
 
 
@@ -144,6 +146,7 @@ class ConfiguredPipeline:
     """One loaded model, with explicit options on every native call."""
 
     def __init__(self, native: "PaddleOCRVL", config: Configuration) -> None:
+        self.deadline = 0.0
         self._native = native
         self._config = config
         self._baseline = config.resolve().settings
@@ -229,6 +232,7 @@ class WorkerRequest(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
     path: str
+    deadline: float
     preview: PredictionSettings | None = None
 
 
@@ -302,9 +306,10 @@ class PaddleFactory(BaseModel):
     cache: Path
     cpu_threads: int = Field(default=4, gt=0)
     config: Configuration = Field(default_factory=load_config)
+    server_slot: int = Field(default=0, ge=0, le=1)
 
     def __call__(self) -> tuple[ConfiguredPipeline, ModelIdentity]:
-        """Load native CPU/GPU weights and identify their immutable assets."""
+        """Load layout weights, configure the vLLM client and verify local assets."""
         os.environ["PADDLE_PDX_CACHE_HOME"] = str(self.cache.resolve())
         configure_cpu_threads(self.cpu_threads)
         from paddleocr import PaddleOCRVL
@@ -316,6 +321,9 @@ class PaddleFactory(BaseModel):
             layout_detection_model_name=model.layout_detection_model_name,
             vl_rec_model_name=model.vl_rec_model_name,
             vl_rec_backend=model.vl_rec_backend,
+            vl_rec_server_url=f"http://127.0.0.1:{self.config.local.recognition_port + self.server_slot}/v1",
+            vl_rec_api_model_name=MODEL,
+            vl_rec_max_concurrency=self.config.local.recognition_concurrency,
             layout_threshold=model.layout_threshold,
             layout_nms=model.layout_nms,
             layout_deform_conf_thresh=model.layout_deform_conf_thresh,
@@ -333,7 +341,11 @@ class PaddleFactory(BaseModel):
             use_seal_recognition=model.use_seal_recognition,
             format_block_content=model.format_block_content,
         )
-        return ConfiguredPipeline(pipeline, self.config), self._identity()
+        from services.paddle.recognition import install_recovery
+
+        configured = ConfiguredPipeline(pipeline, self.config)
+        install_recovery(pipeline, configured, self.config.local.repetition_count)
+        return configured, self._identity()
 
     def cached_identity(self) -> ModelIdentity | None:
         """Identify installed checkpoints without importing Paddle or loading the GPU."""
@@ -356,9 +368,14 @@ def _worker_main(
 ) -> None:
     """Load and run one model, sending validated JSON messages over a pipe."""
     log_file.parent.mkdir(parents=True, exist_ok=True)
-    with log_file.open("a", buffering=1) as stream:
+    with log_file.open("a", buffering=1, encoding="utf-8") as stream:
         os.dup2(stream.fileno(), 1)
         os.dup2(stream.fileno(), 2)
+        if os.name == "nt":
+            # WindowsConsoleIO cannot write to a file after dup2. Reopen the
+            # child streams without taking ownership of the native descriptors.
+            sys.stdout = open(1, "w", buffering=1, encoding="utf-8", closefd=False)
+            sys.stderr = open(2, "w", buffering=1, encoding="utf-8", closefd=False)
         logging.basicConfig(
             level=logging.INFO,
             format="%(asctime)s %(levelname)s %(name)s: %(message)s",
@@ -387,6 +404,8 @@ def _worker_main(
                         os.getpid(),
                         Path(request.path).stat().st_size,
                     )
+                    if isinstance(pipeline, ConfiguredPipeline):
+                        pipeline.deadline = request.deadline
                     if request.preview is None:
                         native = pipeline.predict(request.path)
                     elif (
@@ -452,6 +471,7 @@ class ManagedPagePipeline:
             for timeout in (request_timeout, startup_timeout, idle_timeout)
         ):
             raise ValueError("worker timeouts must be finite and positive")
+        self.engine: Engine | None = None
         self.factory = factory
         self.request_timeout = request_timeout
         self.startup_timeout = startup_timeout
@@ -466,6 +486,11 @@ class ManagedPagePipeline:
         self._closed = False
         self._ready = False
         self._idle_timer: Timer | None = None
+
+    def start_engine(self, engine: Engine, deadline: float) -> None:
+        """Verify the recognizer before exposing the gateway."""
+        engine.start(deadline)
+        self.engine = engine
 
     def _start(self) -> None:
         """Spawn the worker with the state lock held."""
@@ -552,6 +577,8 @@ class ManagedPagePipeline:
         with self._state_lock:
             self._closed = True
             self._stop()
+        if self.engine is not None:
+            self.engine.close()
 
     def predict(self, path: str) -> dict[str, object]:
         """Read a single page with the worker's configured defaults."""
@@ -578,7 +605,11 @@ class ManagedPagePipeline:
         if not self._request_lock.acquire(blocking=False):
             raise ReaderServiceError("worker busy; another page is running")
         startup = False
+        leased = False
         try:
+            if self.engine is not None:
+                self.engine.begin(deadline)
+                leased = True
             with self._state_lock:
                 if self._closed:
                     raise ReaderServiceError("worker unavailable")
@@ -610,7 +641,7 @@ class ManagedPagePipeline:
                 startup = False
             if time.monotonic() >= deadline:
                 raise ReaderServiceError("worker deadline expired", 504)
-            request = WorkerRequest(path=input, preview=preview)
+            request = WorkerRequest(path=input, preview=preview, deadline=deadline)
             connection.send_bytes(request.model_dump_json().encode())
             reply = self._receive(connection, process, deadline)
         except (ReaderServiceError, OSError, ValueError) as exc:
@@ -628,8 +659,14 @@ class ManagedPagePipeline:
                 raise
             raise ReaderServiceError(f"{type(exc).__name__}: {exc}") from exc
         finally:
+            if leased and self.engine is not None:
+                self.engine.end()
             with self._state_lock:
-                if not self._closed and self._process is not None:
+                keep_layout = (
+                    self.engine is not None
+                    and self.engine.cfg.lifecycle == "always_warm"
+                )
+                if not self._closed and self._process is not None and not keep_layout:
                     timer = Timer(self.idle_timeout, self._expire_idle_worker)
                     timer.daemon = True
                     self._idle_timer = timer
@@ -792,7 +829,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8080)
-    parser.add_argument("--device", default="cpu")
+    parser.add_argument("--device", default="gpu:0")
     parser.add_argument(
         "--mode",
         choices=("vl",),
@@ -843,6 +880,9 @@ def main() -> None:
         identity=factory.cached_identity(),
     )
     try:
+        pipeline.start_engine(
+            Engine(factory.config.local), time.monotonic() + args.startup_timeout
+        )
         LOGGER.info("PaddleOCR-VL service ready at http://%s:%s", args.host, args.port)
         with ThreadingHTTPServer(
             (args.host, args.port),

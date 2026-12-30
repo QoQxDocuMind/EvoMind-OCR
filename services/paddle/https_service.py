@@ -28,6 +28,7 @@ from services.paddle.http_body import read_body
 from services.paddle.kaggle_api import PREFIX, SESSION, KaggleAPI
 from services.paddle.kaggle_payloads import Record, SlotError
 from services.paddle.kaggle_slot import KaggleSlot
+from services.paddle.lifecycle import Engine
 from services.paddle.worker import (
     FROZEN,
     MAX_IMAGE_BYTES,
@@ -601,6 +602,9 @@ def main() -> None:
         identity=factory.cached_identity(),
     )
     try:
+        pipeline.start_engine(
+            Engine(config.local), monotonic() + config.local.startup_seconds
+        )
         build_server(
             root / "security",
             pipeline,

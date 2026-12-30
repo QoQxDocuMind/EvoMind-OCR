@@ -87,6 +87,50 @@ def install() -> None:
     print("Python environment ready.")
 
 
+def install_server() -> None:
+    """Keep vLLM's PyTorch and CUDA libraries separate from Paddle's."""
+    uv = str(root / "uv")
+    server = root / "server-env"
+    exe = str(server / "bin/python")
+    if not Path(exe).exists():
+        subprocess.run(
+            [uv, "venv", "--python", str(python), str(server)],
+            cwd=root,
+            env=env,
+            check=True,
+        )
+    subprocess.run(
+        [
+            uv,
+            "pip",
+            "sync",
+            "--python",
+            exe,
+            "--require-hashes",
+            "--no-build",
+            "--strict",
+            str(project / "kaggle/server.txt"),
+        ],
+        cwd=root,
+        env=env,
+        check=True,
+    )
+    subprocess.run(
+        [
+            exe,
+            "-c",
+            "from importlib.metadata import version; "
+            "assert version('vllm') == '0.19.0' and version('paddlex') == '3.8.0'; "
+            "from paddlex.inference.genai.server import main; import torch; "
+            "assert torch.cuda.is_available(), 'Enable a GPU accelerator in Kaggle'",
+        ],
+        cwd=root,
+        env=env,
+        check=True,
+    )
+    print("PaddleX and vLLM server environment ready.")
+
+
 def prepare_checkpoints(timeout: int) -> None:
     subprocess.run(
         [str(python), "-m", "services.paddle.kaggle.checkpoints"],

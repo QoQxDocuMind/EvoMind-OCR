@@ -112,6 +112,9 @@ def test_baseline_matches_both_page_paths(tmp_path: Path, constructor: Mock) -> 
     constructor.assert_called_once_with(
         device="gpu:0",
         cpu_threads=config.local.cpu_threads,
+        vl_rec_server_url="http://127.0.0.1:18118/v1",
+        vl_rec_api_model_name="PaddleOCR-VL-1.8-0.9B",
+        vl_rec_max_concurrency=4,
         **model.model_dump(
             exclude={
                 "restructuring",
@@ -210,7 +213,7 @@ def test_missing_or_ignored_flags_fail_closed(
 def test_protocol_limits_match_gateway() -> None:
     config = load_config()
     assert (config.server.host, config.server.port) == ("127.0.0.1", 9443)
-    assert (config.local.workers, config.local.startup_seconds) == (1, 120)
+    assert (config.local.workers, config.local.startup_seconds) == (1, 300)
     assert config.local.idle_unload_seconds == worker.DEFAULT_IDLE_TIMEOUT
     assert (
         config.limits.document_seconds
@@ -337,8 +340,8 @@ def test_each_parsing_field_participates_in_fingerprint() -> None:
         ("local", "workers = 1", "workers = true"),
         ("local", "workers = 1", "workers = 2"),
         ("local", "gpu:0", "cpu"),
-        ("local", "120", "121"),
-        ("local", "300", "0"),
+        ("local", "startup_seconds = 300", "startup_seconds = 301"),
+        ("local", "idle_unload_seconds = 300", "idle_unload_seconds = 0"),
         ("limits", "document_seconds = 600", "document_seconds = 601"),
         ("limits", "document_seconds = 600", "document_seconds = 599"),
         ("limits", "request_seconds = 600", "request_seconds = 100"),

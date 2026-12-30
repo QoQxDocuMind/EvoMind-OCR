@@ -14,7 +14,7 @@ CONFIG_DIR = Path(__file__).resolve().parents[2] / "config"
 # Bind the approved profile to its full effective settings, independent of the
 # model checkpoint digest. Changes to this pin require compatibility review.
 BASELINE_FINGERPRINT = (
-    "bc3195a5b2c37598d76259a1de7a435c5f3a7b5914917c093e1adeca3b30fc55"
+    "0156589ca5f43feada3ab4b84faccf3f85018f572c0b179399878c725642784a"
 )
 
 
@@ -47,9 +47,17 @@ class Local(_Settings):
     """One on-demand process using the host's visible CUDA devices."""
 
     device: str = Field(pattern=r"^gpu:(0|[1-9][0-9]?)$")
+    recognition_port: int = Field(ge=1024, le=65534)
+    recognition_concurrency: int = Field(ge=1, le=16)
+    lifecycle: Literal["always_warm", "sleep", "adaptive"]
+    sleep_after_seconds: int = Field(ge=1, le=86400)
+    adaptive_min_seconds: int = Field(ge=1, le=86400)
+    low_vram_mib: int = Field(gt=0)
+    ram_reserve_mib: int = Field(gt=0)
+    repetition_count: int = Field(ge=16, le=4096)
     workers: int = Field(ge=1, le=1)
     cpu_threads: int = Field(ge=1, le=64)
-    startup_seconds: int = Field(ge=1, le=120)
+    startup_seconds: int = Field(ge=1, le=300)
     idle_unload_seconds: int = Field(ge=1, le=300)
     queue_capacity: int = Field(ge=1, le=32)
     queue_lease_seconds: int = Field(ge=15, le=120)
@@ -139,7 +147,7 @@ class Parsing(PredictionSettings):
     pipeline_version: Literal["v1.8"]
     layout_detection_model_name: Literal["PP-DocLayoutV4"]
     vl_rec_model_name: Literal["PaddleOCR-VL-1.8-0.9B"]
-    vl_rec_backend: Literal["native"]
+    vl_rec_backend: Literal["vllm-server"]
     use_doc_orientation_classify: bool
     use_doc_unwarping: bool
     use_layout_detection: bool

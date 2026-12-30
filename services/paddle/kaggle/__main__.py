@@ -10,7 +10,8 @@ from tempfile import TemporaryDirectory
 
 from services.paddle.config import load_config
 from services.paddle.kaggle.coordinator import Coordinator, exchange, preflight
-from services.paddle.kaggle.gpu import Engine, ProcessEngine, discover
+from services.paddle.kaggle.gpu import Engine, discover
+from services.paddle.kaggle.recognizer import NotebookEngine
 from services.paddle.kaggle.transport import RejectedError, client
 from services.paddle.worker_keys import KEY_PATTERN
 
@@ -50,8 +51,8 @@ async def _main() -> None:
         LOG.info("Temporary session authorized. Verifying GPU(s).")
         with TemporaryDirectory(prefix="evomind-pages-") as scratch:
             engines: list[Engine] = [
-                ProcessEngine(device, root / "cache", Path(scratch))
-                for device in devices
+                NotebookEngine(device, root / "cache", Path(scratch), slot)
+                for slot, device in enumerate(devices)
             ]
             await Coordinator(session, engines, settings).run(info)
 

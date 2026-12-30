@@ -1,8 +1,16 @@
-# One on-demand child on the first visible GPU.
+# One layout worker and a dedicated loopback vLLM server.
+recognition_port = 18118
+recognition_concurrency = 4
+lifecycle = "adaptive"
+sleep_after_seconds = 300
+adaptive_min_seconds = 30
+low_vram_mib = 4096
+ram_reserve_mib = 4096
+repetition_count = 128
 device = "gpu:0"
 workers = 1
 cpu_threads = 4
-startup_seconds = 120
+startup_seconds = 300
 idle_unload_seconds = 300
 # Waiting documents only. The active reservation has its own deadline.
 queue_capacity = 6

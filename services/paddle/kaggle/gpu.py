@@ -28,8 +28,8 @@ class GPU(Record):
     name: str = Field(min_length=1, max_length=96)
 
 
-def discover(count: int) -> list[GPU]:
-    """Honor the notebook visibility mask and never silently downgrade capacity."""
+def inventory() -> dict[str, GPU]:
+    """Map physical NVIDIA indices to UUIDs before applying notebook masks."""
     output = subprocess.check_output(
         ["nvidia-smi", "--query-gpu=index,uuid,name", "--format=csv,noheader"],
         timeout=10,
@@ -40,6 +40,12 @@ def discover(count: int) -> list[GPU]:
     for line in output.splitlines():
         index, uuid, name = (value.strip() for value in line.split(",", 2))
         devices[index] = GPU(uuid=uuid, name=name)
+    return devices
+
+
+def discover(count: int) -> list[GPU]:
+    """Honor the notebook visibility mask and never silently downgrade capacity."""
+    devices = inventory()
     mask = os.environ.get("CUDA_VISIBLE_DEVICES")
     visible = list(devices.values())
     if mask is not None:
@@ -93,7 +99,7 @@ def predict(
     )
 
 
-def _child(cache: Path, path: Path, gpu: GPU) -> None:
+def _child(cache: Path, path: Path, gpu: GPU, slot: int) -> None:
     # Reserve the original stdout for framed data. Suppress native output,
     # including arbitrary errors which might contain OCR text or local paths.
     pipe = os.fdopen(os.dup(1), "wb")
@@ -102,6 +108,7 @@ def _child(cache: Path, path: Path, gpu: GPU) -> None:
     pipeline, identity = PaddleFactory(
         device="gpu:0",
         cache=cache,
+        server_slot=slot,
         cpu_threads=config.kaggle.cpu_threads_per_gpu,
         config=config,
     )()
@@ -137,7 +144,8 @@ def _child(cache: Path, path: Path, gpu: GPU) -> None:
 class ProcessEngine:
     """Use a fresh interpreter so the GPU mask precedes all Paddle imports."""
 
-    def __init__(self, device: GPU, cache: Path, scratch: Path) -> None:
+    def __init__(self, device: GPU, cache: Path, scratch: Path, slot: int = 0) -> None:
+        self.slot = slot
         self.device = device
         self.cache = cache
         self.path = scratch / f"{device.uuid}.png"
@@ -158,6 +166,7 @@ class ProcessEngine:
             str(self.cache),
             str(self.path),
             self.device.model_dump_json(),
+            str(self.slot),
             env=env,
             stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE,
@@ -203,4 +212,9 @@ class ProcessEngine:
 
 
 if __name__ == "__main__":
-    _child(Path(sys.argv[1]), Path(sys.argv[2]), GPU.model_validate_json(sys.argv[3]))
+    _child(
+        Path(sys.argv[1]),
+        Path(sys.argv[2]),
+        GPU.model_validate_json(sys.argv[3]),
+        int(sys.argv[4]),
+    )

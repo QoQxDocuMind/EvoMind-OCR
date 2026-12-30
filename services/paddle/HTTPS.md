@@ -28,18 +28,13 @@ root's `environment` directory. Install with the dedicated interpreter.
 uv sync --locked --project D:\OCR-Dev\environment --python D:\OCR-Dev\runtime\python.exe
 ```
 
-The following scripts expect that pre-provisioned directory. Keep development
-and live service roots separate. The Kaggle setup uses its own CUDA 12.6 lock.
-
-Use PowerShell from the repository root. Replace `D:\OCR-Dev` with your provisioned development root in these examples.
+Host-specific PowerShell launchers are maintained privately. For a standalone
+installation, start a [dedicated loopback vLLM server](../../docs/vllm.md)
+first and use the provisioned Python environment from the checkout.
 
 ```powershell
-.\scripts\Start-Local.ps1 -Root D:\OCR-Dev
+& D:\OCR-Dev\environment\.venv\Scripts\python.exe -B -m services.paddle.https_service --root D:\OCR-Dev --host 127.0.0.1 --port 9443
 ```
-
-The launcher runs in the foreground on 127.0.0.1:9443. Stop with Ctrl+C.
-It does not start a Windows task or modify the firewall. Other environments
-can use the module entry point with their own provisioned root and GPU libraries.
 
 On Windows the HTTPS gateway uses the selector loop. The Python 3.13
 proactor can close the listening socket after an aborted accept (WinError 64)
@@ -51,10 +46,12 @@ The GPU worker uses multiprocessing, not asyncio subprocesses.
 uv run --locked --project services/paddle --no-default-groups --group gpu python -m services.paddle.https_service --root /path/to/ocr
 ```
 
-The server caps inference at 600 seconds, startup at 120 seconds and idle
-residency at 300 seconds. Client page and remaining document deadlines still
-apply. Uploads require Content-Length and are limited to 50,000,000 bytes and
-60 seconds. One upload or inference can occupy the page slot. Concurrent
+The layout worker has a 300-second startup limit and unloads after 300
+idle seconds unless always warm. Recognition has its own idle policy. Startup consumes the page budget, not an additional allowance.
+Each page is bounded by the 600-second service limit, the client timeout,
+and the remaining document budget. Uploads require Content-Length and are
+limited to 50,000,000 bytes and 60 seconds. One upload or inference can occupy
+the page slot. Concurrent
 submissions get HTTP 503. The service throttles after 10 failed credentials
 per peer in a 60-second window. Clients behind the same NAT share the limit.
 Health reports service availability and can succeed while a page runs.
@@ -71,20 +68,17 @@ A cold worker can be ready. A reservation is busy even between pages. During
 a pause an accepted job can still be active. Health and identity keep their
 existing semantics and never claim a slot.
 
-From PowerShell in the checkout on the host, run one of these commands.
+On the host, create the empty marker file `security/paused` in the
+service root to pause admission. Check authenticated `GET /status` for
+active work. Remove only that marker to resume. The host's private
+PowerShell wrapper provides the same operations.
 
-```powershell
-.\scripts\Set-OCRState.ps1 -Root D:\OCR-Dev -Action Pause
-.\scripts\Set-OCRState.ps1 -Root D:\OCR-Dev -Action Status
-.\scripts\Set-OCRState.ps1 -Root D:\OCR-Dev -Action Resume
-```
-
-Status here reads the local pause setting only. The marker `security/paused`
+The marker `security/paused`
 survives a restart. Only local operators with access to the protected host
 directory can change it. Pause closes admission immediately. After the
 accepted attempt finishes or expires, the service checks once a second to
 unload the idle worker. Resume opens admission and leaves loading on demand.
-Without pause, the five-minute idle timer applies.
+The default five-minute idle timer is disabled in always-warm mode.
 
 ## Document attempts
 

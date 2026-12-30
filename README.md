@@ -2,12 +2,12 @@
 
 This repository owns the PaddleOCR HTTPS gateway, Local GPU worker and outbound Kaggle notebook worker. Each teammate runs EvoMind-Core separately. Core renders PDF pages, selects the backend, validates responses and keeps durable results.
 
-The gateway exposes independent Local and Kaggle reservations. [Local FIFO admission](services/paddle/HTTPS.md#local-document-queue) allows one active document and six waiting by default. Kaggle keeps immediate admission. Both use PaddleOCR-VL 1.8 with PP-DocLayoutV4 enabled and `merge_layout_blocks=false`. The document limit is 600 seconds excluding Local queue wait. The Local worker unloads after five idle minutes.
+The gateway exposes independent Local and Kaggle reservations. [Local FIFO admission](services/paddle/HTTPS.md#local-document-queue) allows one active document and six waiting by default. Kaggle keeps immediate admission. Both use PaddleOCR-VL 1.8 with PP-DocLayoutV4 enabled and `merge_layout_blocks=false`. The document limit is 600 seconds excluding Local queue wait. [Local vLLM recognition](docs/vllm.md) require a dedicated GPU server. The default adaptive policy can offload weights after idle periods.
 
 ## Service settings
 
 [Review the TOML configuration](docs/configuration.md) and compare parsing profiles offline.
-The HTTPS worker reads a snapshot at startup. The private Kaggle launcher fetches reviewed settings from the same pinned commit as the worker. Profile A remains the default. [Local](services/paddle/HTTPS.md#document-previews) and [Kaggle](services/paddle/HTTPS.md#kaggle-previews) previews accept bounded prediction settings for a single reservation without changing startup settings.
+The HTTPS worker reads a snapshot at startup. The private Kaggle launcher downloads reviewed settings and worker code from a pinned GitHub commit and verifies their combined SHA-256. Profile A remains the default. [Local](services/paddle/HTTPS.md#document-previews) and [Kaggle](services/paddle/HTTPS.md#kaggle-previews) previews accept bounded prediction settings for a single reservation without changing startup settings.
 
 Use authenticated [`GET /capabilities`](services/paddle/HTTPS.md#backend-and-profile-discovery) to check profile support, Local queue space and Kaggle availability before reserving a document.
 
@@ -25,7 +25,7 @@ Run commands from this repository root. Use uv 0.9.27 and Python 3.13 for local 
 | Kaggle Linux x86-64 | [Worker dependencies](services/paddle/pyproject.toml) | 3.12 | GPU and Kaggle groups, CUDA 12.6, cuDNN 9.5.1.17 |
 | Offline inference simulation and CI | [Tests](environments/test/pyproject.toml) | 3.13 | No Paddle, CUDA, GPU, host secrets or Core checkout |
 
-The GPU profiles share PaddleOCR 3.8.0, PaddleX 3.8.0 and PaddlePaddle GPU 3.2.2. The Kaggle bootstrap uses the pinned Linux lock without the default CPU group. Do not sync that project into the Windows host environment.
+The GPU profiles share PaddleOCR 3.8.0, PaddleX 3.8.0 and PaddlePaddle GPU 3.3.1. The Kaggle bootstrap uses the pinned Linux lock without the default CPU group. Do not sync that project into the Windows host environment.
 
 ## Check the extraction
 
@@ -54,7 +54,7 @@ lasting up to one hour. The six-session pool selects a free worker for each
 Kaggle document. Full pools reject immediately; only Local has a queue.
 See [operator controls](services/paddle/HTTPS.md#operator-controls).
 
-Read the [HTTPS and reservation guide](services/paddle/HTTPS.md) before starting a listener. The Windows scripts require an explicit `-Root` pointing to a separately provisioned host directory. Use a disposable root for development. Keep private TLS material, credentials, logs and caches outside Git. The certificate in `certs/` is public and is bundled under the worker's expected filename.
+Read the [HTTPS and reservation guide](services/paddle/HTTPS.md) before starting a listener. The Windows launchers, operator controls, Docker settings and benchmark harness are local to the host and excluded by .gitignore. Shared gateway, recognition, Kaggle worker, dependency locks and tests belong in Git. Use a disposable root for development. Keep private TLS material, credentials, logs and caches outside Git. The certificate in `certs/` is public and is bundled under the worker's expected filename.
 
 The Windows lock reproduces the reviewed host package versions. A deployment must stage a fresh environment and verify actual inference before switching. The existing launcher still uses the separately provisioned host root.
 

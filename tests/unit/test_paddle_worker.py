@@ -3,6 +3,7 @@
 import base64
 import io
 import os
+import subprocess
 import sys
 import time
 from collections.abc import Iterator
@@ -93,6 +94,10 @@ def test_v18_loads_full_pipeline_with_both_checkpoints(
     layout.write_bytes(b"layout weights")
 
     class Native:
+        from unittest.mock import Mock
+
+        paddlex_pipeline = Mock()
+
         def predict(
             self,
             path: str,
@@ -178,6 +183,49 @@ def fake_factory() -> tuple[PagePipeline, ModelIdentity]:
 def failing_factory() -> tuple[PagePipeline, ModelIdentity]:
     """Expose the original startup exception to the parent."""
     raise RuntimeError("checkpoint missing")
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows console handles")
+def test_worker_console_redirection(tmp_path: Path) -> None:
+    """Exercise WindowsConsoleIO even when pytest itself uses capture pipes."""
+    probe = tmp_path / "probe.py"
+    probe.write_text(
+        """import sys
+from pathlib import Path
+from services.paddle.worker import ManagedPagePipeline
+from tests.unit.test_paddle_worker import fake_factory, page_bytes
+
+def factory():
+    print("stdout probe", flush=True)
+    print("stderr probe", file=sys.stderr, flush=True)
+    return fake_factory()
+
+if __name__ == "__main__":
+    assert sys.stderr.isatty()
+    image = Path(__file__).with_suffix(".png")
+    image.write_bytes(page_bytes(b"ok"))
+    pipeline = ManagedPagePipeline(factory, log_file=image.with_suffix(".log"))
+    try:
+        pipeline.read_page(str(image))
+    finally:
+        pipeline.close()
+""",
+        encoding="utf-8",
+    )
+    startup = subprocess.STARTUPINFO()
+    startup.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+    startup.wShowWindow = 0
+    subprocess.run(
+        [sys.executable, "-B", str(probe)],
+        env={**os.environ, "PYTHONPATH": str(Path(__file__).resolve().parents[2])},
+        creationflags=subprocess.CREATE_NEW_CONSOLE,
+        startupinfo=startup,
+        timeout=30,
+        check=True,
+    )
+    log = probe.with_suffix(".log").read_text(encoding="utf-8")
+    assert "stdout probe" in log and "stderr probe" in log
+    assert "Worker ready" in log and "lost sys.stderr" not in log
 
 
 def slow_factory() -> tuple[PagePipeline, ModelIdentity]:

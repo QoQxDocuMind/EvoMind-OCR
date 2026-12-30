@@ -3,7 +3,7 @@
 pipeline_version = "v1.8"
 layout_detection_model_name = "PP-DocLayoutV4"
 vl_rec_model_name = "PaddleOCR-VL-1.8-0.9B"
-vl_rec_backend = "native"
+vl_rec_backend = "vllm-server"
 use_doc_orientation_classify = false
 use_doc_unwarping = false
 use_layout_detection = true

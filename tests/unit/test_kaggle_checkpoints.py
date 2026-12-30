@@ -36,7 +36,7 @@ def snapshots(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> list[tuple[str
         sys.modules, "huggingface_hub", SimpleNamespace(snapshot_download=download)
     )
     monkeypatch.setattr(
-        worker, "_paddle_distribution", lambda: "paddlepaddle-gpu==3.2.2"
+        worker, "_paddle_distribution", lambda: "paddlepaddle-gpu==3.3.1"
     )
     monkeypatch.setattr(worker, "version", lambda name: "3.8.0")
     monkeypatch.setattr(
